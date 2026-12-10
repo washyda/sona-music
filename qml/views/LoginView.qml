@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import YesPlayMusic
 
 Item {
@@ -29,10 +30,39 @@ Item {
         }
     }
 
-    // Click empty backdrop to release input focus cleanly
+    // Click empty backdrop to release input focus cleanly; drag empty backdrop to move window
     MouseArea {
         anchors.fill: parent
-        onClicked: root.forceActiveFocus()
+        acceptedButtons: Qt.LeftButton
+        property real pressX: 0
+        property real pressY: 0
+        property bool moveStarted: false
+
+        onPressed: function(mouse) {
+            root.forceActiveFocus()
+            pressX = mouse.x
+            pressY = mouse.y
+            moveStarted = false
+        }
+        onPositionChanged: function(mouse) {
+            if (!pressed || moveStarted || !Window.window)
+                return
+            if (Math.abs(mouse.x - pressX) >= 3 || Math.abs(mouse.y - pressY) >= 3) {
+                moveStarted = true
+                Window.window.startSystemMove()
+            }
+        }
+        onReleased: moveStarted = false
+        onCanceled: moveStarted = false
+        onDoubleClicked: {
+            const w = Window.window
+            if (!w)
+                return
+            if (w.visibility === Window.Maximized || w.visibility === Window.FullScreen)
+                w.showNormal()
+            else
+                w.showMaximized()
+        }
     }
 
     Rectangle {
@@ -44,6 +74,10 @@ Item {
         border.width: 1
         border.color: Theme.borderSubtle
         antialiasing: true
+
+        MouseArea {
+            anchors.fill: parent
+        }
 
         Column {
             id: formCol

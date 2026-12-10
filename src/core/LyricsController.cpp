@@ -466,15 +466,36 @@ void LyricsController::updatePosition(qint64 positionMs) {
         emit activeIndexChanged();
     }
 
-    const bool intro = (found < 0 && !items.isEmpty() && items.first().startMs >= 3500
-                        && positionMs < items.first().startMs - 500);
+    constexpr qint64 kMinIntroMs = 5000;
+    constexpr qint64 kIntroHideLeadMs = 550;
+    constexpr qint64 kMinKnownEndSilenceMs = 6000;
+    constexpr qint64 kKnownEndShowDelayMs = 600;
+    constexpr qint64 kMinLineGapMs = 10000;
+    constexpr qint64 kLineGapShowDelayMs = 4200;
+    constexpr qint64 kInterludeHideLeadMs = 800;
+
+    const bool intro = (found < 0 && !items.isEmpty() && items.first().startMs >= kMinIntroMs
+                        && positionMs < items.first().startMs - kIntroHideLeadMs);
     bool interlude = false;
     if (found >= 0 && found + 1 < items.size()) {
         const auto& current = items.at(found);
         const auto& next = items.at(found + 1);
-        const qint64 gap = next.startMs - current.startMs;
-        if (gap >= 5500 && positionMs >= current.startMs + 2400 && positionMs < next.startMs - 800) {
-            if (!current.hasExplicitEnd || positionMs >= current.endMs + 400) {
+        const bool hasExplicitLineEnd = current.hasExplicitEnd && current.endMs >= current.startMs;
+        const bool hasWordEnd = !hasExplicitLineEnd && current.hasWordTiming
+            && !current.words.isEmpty() && current.words.last().endMs >= current.startMs;
+        if (hasExplicitLineEnd || hasWordEnd) {
+            const qint64 lineEndMs = hasExplicitLineEnd ? current.endMs : current.words.last().endMs;
+            const qint64 silenceMs = next.startMs - lineEndMs;
+            if (silenceMs >= kMinKnownEndSilenceMs
+                && positionMs >= lineEndMs + kKnownEndShowDelayMs
+                && positionMs < next.startMs - kInterludeHideLeadMs) {
+                interlude = true;
+            }
+        } else {
+            const qint64 gap = next.startMs - current.startMs;
+            if (gap >= kMinLineGapMs
+                && positionMs >= current.startMs + kLineGapShowDelayMs
+                && positionMs < next.startMs - kInterludeHideLeadMs) {
                 interlude = true;
             }
         }

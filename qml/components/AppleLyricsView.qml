@@ -218,25 +218,129 @@ Item {
         }
     }
 
-    component BreathingDots: Row {
+    // Single-pass analytical SDF dots with internal padding so pulsing edges never clip or jag
+    component BreathingDots: ShaderEffect {
         id: dotsRoot
         property color dotColor: Theme.textPrimary
-        spacing: 9
+        property real baseRadius: 5.5
+        property real dotPitch: 20.0
+        readonly property real visualInset: 4.5
+        property size itemSize: Qt.size(width, height)
+        property real phase: ((Math.max(0.0, root.smoothPosMs) % 1080) / 1080.0) * Math.PI * 2
 
-        readonly property real cyclePhase: ((Math.max(0.0, root.smoothPosMs) % 1080) / 1080.0) * Math.PI * 2
+        width: dotPitch * 2 + baseRadius * 2 + visualInset * 2
+        height: baseRadius * 2 + visualInset * 2
+        implicitWidth: width
+        implicitHeight: height
+        smooth: true
 
-        Repeater {
-            model: 3
-            delegate: Rectangle {
-                required property int index
-                readonly property real wave: 0.5 - 0.5 * Math.cos(dotsRoot.cyclePhase - index * 0.85)
-                width: 11
-                height: 11
-                radius: 5.5
-                color: dotsRoot.dotColor
-                scale: 0.76 + 0.42 * wave
-                opacity: 0.26 + 0.70 * wave
+        fragmentShader: "qrc:/qt/qml/YesPlayMusic/shaders/breathing_dots.frag.qsb"
+    }
+
+    component BreathingDotsSlot: Item {
+        id: slotRoot
+        property bool shown: false
+        property real expandedHeight: 42
+        property real leftInset: 16
+        property real verticalOffset: 0
+        property int expandDuration: 460
+        property int collapseDuration: 520
+        property real revealOpacity: 0.0
+        property real revealScale: 0.68
+
+        height: 0
+        visible: height > 0.5
+        clip: true
+        state: shown ? "shown" : "hidden"
+
+        states: [
+            State {
+                name: "shown"
+                PropertyChanges {
+                    target: slotRoot
+                    height: slotRoot.expandedHeight
+                    revealOpacity: 1.0
+                    revealScale: 1.0
+                }
+            },
+            State {
+                name: "hidden"
+                PropertyChanges {
+                    target: slotRoot
+                    height: 0
+                    revealOpacity: 0.0
+                    revealScale: 0.68
+                }
             }
+        ]
+
+        transitions: [
+            Transition {
+                from: "hidden"
+                to: "shown"
+                ParallelAnimation {
+                    NumberAnimation {
+                        target: slotRoot
+                        property: "height"
+                        duration: slotRoot.expandDuration
+                        easing.type: Easing.InOutCubic
+                    }
+                    SequentialAnimation {
+                        PauseAnimation { duration: 120 }
+                        NumberAnimation {
+                            target: slotRoot
+                            property: "revealOpacity"
+                            duration: 280
+                            easing.type: Easing.InOutQuad
+                        }
+                    }
+                    SequentialAnimation {
+                        PauseAnimation { duration: 80 }
+                        NumberAnimation {
+                            target: slotRoot
+                            property: "revealScale"
+                            duration: 340
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+                }
+            },
+            Transition {
+                from: "shown"
+                to: "hidden"
+                ParallelAnimation {
+                    NumberAnimation {
+                        target: slotRoot
+                        property: "height"
+                        duration: slotRoot.collapseDuration
+                        easing.type: Easing.InOutCubic
+                    }
+                    NumberAnimation {
+                        target: slotRoot
+                        property: "revealOpacity"
+                        duration: 210
+                        easing.type: Easing.OutQuad
+                    }
+                    NumberAnimation {
+                        target: slotRoot
+                        property: "revealScale"
+                        duration: 230
+                        easing.type: Easing.InCubic
+                    }
+                }
+            }
+        ]
+
+        Loader {
+            anchors.left: parent.left
+            anchors.leftMargin: Math.max(0, slotRoot.leftInset - (item ? item.visualInset : 4.5))
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: slotRoot.verticalOffset
+            transformOrigin: Item.Left
+            opacity: slotRoot.revealOpacity
+            scale: slotRoot.revealScale
+            active: slotRoot.height > 0.5 && slotRoot.revealOpacity > 0.005
+            sourceComponent: breathingDotsComp
         }
     }
 
@@ -344,10 +448,25 @@ Item {
                 resumeFollowTimer.restart()
             }
 
+            function focusTargetForItem(item) {
+                const minY = originY - topMargin
+                const maxY = Math.max(minY, originY + contentHeight - height + bottomMargin)
+                const itemBodyH = item.bodyHeight !== undefined ? item.bodyHeight : item.height
+                const liveTarget = (item.y + itemBodyH * 0.5) - height * 0.30
+                return Math.max(minY, Math.min(maxY, liveTarget))
+            }
+
             function syncFocusBand() {
-                const idx = lyricsController.activeIndex
-                if (height <= 0 || idx < 0 || idx >= count)
+                if (height <= 0)
                     return
+                const idx = lyricsController.activeIndex
+                if (idx < 0 || idx >= count) {
+                    if (Math.abs(0.10 - activeBandHalf) > 0.001)
+                        activeBandHalf = 0.10
+                    if (Math.abs(0.30 - activeFocusCenter) > 0.001)
+                        activeFocusCenter = 0.30
+                    return
+                }
                 const item = itemAtIndex(idx)
                 if (!item)
                     return
@@ -363,12 +482,8 @@ Item {
             function stepTransition(nextOffset, done) {
                 if (transPivot >= 0) {
                     const liveItem = itemAtIndex(transPivot)
-                    if (liveItem && height > 0) {
-                        const minY = originY - topMargin
-                        const maxY = Math.max(minY, originY + contentHeight - height + bottomMargin)
-                        const liveTarget = (liveItem.y + liveItem.height * 0.5) - height * 0.30
-                        transTargetY = Math.max(minY, Math.min(maxY, liveTarget))
-                    }
+                    if (liveItem && height > 0)
+                        transTargetY = focusTargetForItem(liveItem)
                 } else if (height > 0) {
                     transTargetY = originY - topMargin
                 }
@@ -392,10 +507,7 @@ Item {
                             programmaticScrolling = false
                         }
                         if (finalItem && height > 0) {
-                            const minY = originY - topMargin
-                            const maxY = Math.max(minY, originY + contentHeight - height + bottomMargin)
-                            const liveTarget = (finalItem.y + finalItem.height * 0.5) - height * 0.30
-                            transTargetY = Math.max(minY, Math.min(maxY, liveTarget))
+                            transTargetY = focusTargetForItem(finalItem)
                             setContentYProgrammatic(transTargetY)
                         }
                     } else if (height > 0) {
@@ -492,8 +604,7 @@ Item {
 
                 const minY = originY - topMargin
                 const maxY = Math.max(minY, originY + contentHeight - height + bottomMargin)
-                const focusAnchor = height * 0.30
-                const targetY = Math.max(minY, Math.min(maxY, (item.y + item.height * 0.5) - focusAnchor))
+                const targetY = focusTargetForItem(item)
 
                 let startY = savedY
                 if (mode === "open") {
@@ -586,7 +697,7 @@ Item {
                         return
                     }
                     const prevIdx = lyricsList.lastObservedActiveIndex
-                    if (lyricsList.needsInitialSnap || prevIdx < 0) {
+                    if (lyricsList.needsInitialSnap) {
                         lyricsList.scheduleTransition("open")
                     } else if (Math.abs(nextIdx - prevIdx) > 4) {
                         lyricsList.scheduleTransition("jump")
@@ -624,22 +735,13 @@ Item {
                 }
             }
 
-            header: Item {
+            header: BreathingDotsSlot {
                 width: lyricsList.width
-                height: lyricsController.introActive ? 46 : 0
-                opacity: lyricsController.introActive ? 1.0 : 0.0
-                clip: true
-
-                Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
-                Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutQuad } }
-
-                Loader {
-                    anchors.left: parent.left
-                    anchors.leftMargin: 16
-                    anchors.verticalCenter: parent.verticalCenter
-                    active: parent.height > 0.5
-                    sourceComponent: breathingDotsComp
-                }
+                shown: lyricsController.introActive
+                expandedHeight: 46
+                leftInset: 16
+                expandDuration: 460
+                collapseDuration: 520
             }
 
             delegate: Item {
@@ -696,9 +798,15 @@ Item {
                     return Math.max(0.20, 0.42 - dist * 0.05)
                 }
 
+                readonly property real bodyHeight: hoverPill.height
+
                 width: Math.max(120, lyricsList.width - 12)
-                height: hoverPill.height + (interludeBox.visible ? (interludeBox.height + 6) : 0)
+                height: hoverPill.height + interludeBox.height
                 transform: Translate { y: lyricDelegate.cascadeY }
+                onHeightChanged: {
+                    if (isCurrent)
+                        lyricsList.syncFocusBand()
+                }
 
                 // Translucent hover pill strictly matching lyricBlock height
                 Rectangle {
@@ -801,25 +909,17 @@ Item {
                 }
 
                 // Inline interlude breathing dots cleanly beneath hoverPill (lazy-loaded when active)
-                Item {
+                BreathingDotsSlot {
                     id: interludeBox
-                    x: 16
-                    y: hoverPill.height + 4
-                    width: lyricDelegate.textAreaWidth
-                    height: lyricDelegate.showInterludeDots ? 36 : 0
-                    visible: height > 0.5
-                    opacity: lyricDelegate.showInterludeDots ? 1.0 : 0.0
-                    clip: true
-
-                    Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
-                    Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutQuad } }
-
-                    Loader {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        active: interludeBox.visible
-                        sourceComponent: breathingDotsComp
-                    }
+                    x: 0
+                    y: hoverPill.height
+                    width: parent.width
+                    shown: lyricDelegate.showInterludeDots
+                    expandedHeight: 42
+                    leftInset: 16
+                    verticalOffset: 1
+                    expandDuration: 480
+                    collapseDuration: 620
                 }
 
                 MouseArea {

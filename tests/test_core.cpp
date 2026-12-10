@@ -303,7 +303,7 @@ void SonaCoreTests::lyricsInterludeAndStructuredEdgeCases() {
                     const QByteArray req = sock->readAll();
                     QByteArray body;
                     if (req.contains("getLyricsBySongId")) {
-                        body = R"({"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":10000,"value":"A"},{"start":20000,"value":"B"}]}]}}})";
+                        body = R"({"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":10000,"value":"A"},{"start":17500,"value":"B"},{"start":27500,"value":"C"}]}]}}})";
                     } else {
                         body = R"({"subsonic-response":{"status":"ok"}})";
                     }
@@ -325,9 +325,45 @@ void SonaCoreTests::lyricsInterludeAndStructuredEdgeCases() {
         QTRY_VERIFY(ctrl.hasLyrics());
         ctrl.updatePosition(15000);
         QCOMPARE(ctrl.activeIndex(), 0);
+        QVERIFY(!ctrl.interludeActive());  // 7.5s line gap is normal slow singing, not an interlude
+        ctrl.updatePosition(20500);
+        QCOMPARE(ctrl.activeIndex(), 1);
+        QVERIFY(!ctrl.interludeActive());  // Wait past initial line-singing delay on 10s gap
+        ctrl.updatePosition(22500);
         QVERIFY(ctrl.interludeActive());
-        ctrl.updatePosition(19500);
+        ctrl.updatePosition(27000);
         QVERIFY(!ctrl.interludeActive());
+
+        // Verify explicit line end requires a true silent gap instead of start-to-start span
+        QTcpServer explicitServer;
+        QVERIFY(explicitServer.listen(QHostAddress::LocalHost, 0));
+        connect(&explicitServer, &QTcpServer::newConnection, &explicitServer, [&explicitServer]() {
+            if (QTcpSocket* sock = explicitServer.nextPendingConnection()) {
+                connect(sock, &QTcpSocket::readyRead, sock, [sock]() {
+                    const QByteArray body =
+                        R"({"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"cueLine":[{"start":10000,"end":15000,"value":"A"},{"start":17500,"end":21000,"value":"B"},{"start":27500,"end":30000,"value":"C"}]}]}}})";
+                    const QByteArray resp =
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                        + QByteArray::number(body.size())
+                        + "\r\nConnection: close\r\n\r\n"
+                        + body;
+                    sock->write(resp);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+        SubsonicClient explicitClient;
+        explicitClient.setCredentials(QStringLiteral("http://127.0.0.1:%1").arg(explicitServer.serverPort()), QStringLiteral("u"), QStringLiteral("p"));
+        LyricsController explicitCtrl(&explicitClient);
+        explicitCtrl.loadForTrack(QStringLiteral("s2"), QStringLiteral("ar"), QStringLiteral("ti"));
+        QTRY_VERIFY(explicitCtrl.hasLyrics());
+        explicitCtrl.updatePosition(16000);
+        QVERIFY(!explicitCtrl.interludeActive());  // 2.5s actual silence after explicit end
+        explicitCtrl.updatePosition(22000);
+        QVERIFY(explicitCtrl.interludeActive());   // 6.5s actual silence after explicit end
+        explicitCtrl.updatePosition(26900);
+        QVERIFY(!explicitCtrl.interludeActive());
     }
 
 void SonaCoreTests::coverCancelContractAndShutdownSafety() {

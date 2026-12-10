@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import YesPlayMusic
 
 Rectangle {
@@ -31,17 +32,204 @@ Rectangle {
         { route: "settings",    label: "偏好设置", icon: "settings" }
     ]
 
-    readonly property int activeNavIndex: {
-        for (let i = 0; i < navItems.length; ++i) {
-            if (navItems[i].route === root.currentRoute)
-                return i
+    // Top drag region covering the traffic-light strip and brand header
+    MouseArea {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 92
+        acceptedButtons: Qt.LeftButton
+        property real pressX: 0
+        property real pressY: 0
+        property bool moveStarted: false
+
+        onPressed: function(mouse) {
+            pressX = mouse.x
+            pressY = mouse.y
+            moveStarted = false
         }
-        return -1
+        onPositionChanged: function(mouse) {
+            if (!pressed || moveStarted || !Window.window)
+                return
+            if (Math.abs(mouse.x - pressX) >= 3 || Math.abs(mouse.y - pressY) >= 3) {
+                moveStarted = true
+                Window.window.startSystemMove()
+            }
+        }
+        onReleased: moveStarted = false
+        onCanceled: moveStarted = false
+        onDoubleClicked: {
+            const w = Window.window
+            if (!w)
+                return
+            if (w.visibility === Window.Maximized || w.visibility === Window.FullScreen)
+                w.showNormal()
+            else
+                w.showMaximized()
+        }
+    }
+
+    component BounceHighlight: Rectangle {
+        id: hlRoot
+        property bool active: false
+        property real barHeight: 18
+
+        function pulse() {
+            pulseAnim.restart()
+        }
+
+        anchors.fill: parent
+        radius: Theme.radiusSm
+        color: Theme.accentBg
+        opacity: 0.0
+        scale: 0.92
+        visible: opacity > 0.005
+        state: active ? "active" : "inactive"
+
+        Rectangle {
+            id: hlFlash
+            anchors.fill: parent
+            radius: parent.radius
+            color: Theme.accent
+            opacity: 0.0
+            visible: opacity > 0.005
+        }
+
+        Rectangle {
+            id: hlBar
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: 3
+            height: 6
+            radius: 2
+            color: Theme.accent
+        }
+
+        ParallelAnimation {
+            id: pulseAnim
+            NumberAnimation {
+                target: hlRoot
+                property: "scale"
+                from: 0.96
+                to: 1.0
+                duration: 280
+                easing.type: Easing.OutBack
+                easing.overshoot: 1.6
+            }
+            SequentialAnimation {
+                NumberAnimation {
+                    target: hlFlash
+                    property: "opacity"
+                    to: 0.16
+                    duration: 80
+                    easing.type: Easing.OutQuad
+                }
+                NumberAnimation {
+                    target: hlFlash
+                    property: "opacity"
+                    to: 0.0
+                    duration: 230
+                    easing.type: Easing.OutCubic
+                }
+            }
+        }
+
+        states: [
+            State {
+                name: "active"
+                PropertyChanges { target: hlRoot; opacity: 1.0; scale: 1.0 }
+                PropertyChanges { target: hlBar; height: hlRoot.barHeight }
+            },
+            State {
+                name: "inactive"
+                PropertyChanges { target: hlRoot; opacity: 0.0; scale: 0.92 }
+                PropertyChanges { target: hlBar; height: 6 }
+            }
+        ]
+
+        transitions: [
+            Transition {
+                from: "inactive"
+                to: "active"
+                ParallelAnimation {
+                    NumberAnimation {
+                        target: hlRoot
+                        property: "opacity"
+                        duration: 170
+                        easing.type: Easing.OutCubic
+                    }
+                    NumberAnimation {
+                        target: hlRoot
+                        property: "scale"
+                        from: 0.92
+                        to: 1.0
+                        duration: 320
+                        easing.type: Easing.OutBack
+                        easing.overshoot: 1.6
+                    }
+                    NumberAnimation {
+                        target: hlBar
+                        property: "height"
+                        from: 6
+                        to: hlRoot.barHeight
+                        duration: 320
+                        easing.type: Easing.OutBack
+                        easing.overshoot: 1.8
+                    }
+                    SequentialAnimation {
+                        NumberAnimation {
+                            target: hlFlash
+                            property: "opacity"
+                            to: 0.16
+                            duration: 85
+                            easing.type: Easing.OutQuad
+                        }
+                        NumberAnimation {
+                            target: hlFlash
+                            property: "opacity"
+                            to: 0.0
+                            duration: 240
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+                }
+            },
+            Transition {
+                from: "active"
+                to: "inactive"
+                ParallelAnimation {
+                    NumberAnimation {
+                        target: hlRoot
+                        property: "opacity"
+                        duration: 150
+                        easing.type: Easing.OutQuad
+                    }
+                    NumberAnimation {
+                        target: hlRoot
+                        property: "scale"
+                        duration: 160
+                        easing.type: Easing.OutCubic
+                    }
+                    NumberAnimation {
+                        target: hlBar
+                        property: "height"
+                        duration: 150
+                        easing.type: Easing.OutQuad
+                    }
+                    NumberAnimation {
+                        target: hlFlash
+                        property: "opacity"
+                        to: 0.0
+                        duration: 80
+                    }
+                }
+            }
+        ]
     }
 
     Column {
         anchors.fill: parent
-        anchors.topMargin: 18
+        anchors.topMargin: 50
         anchors.leftMargin: 12
         anchors.rightMargin: 12
         anchors.bottomMargin: 12
@@ -83,81 +271,71 @@ Rectangle {
             }
         }
 
-        // Primary nav items with smooth gliding active pill
-        Item {
+        // Primary nav items with in-place bounce light-up highlight
+        Column {
             width: parent.width
-            height: navItems.length * 38 + (navItems.length - 1) * 4
+            spacing: 4
 
-            Rectangle {
-                id: activeBackdropPill
-                visible: root.activeNavIndex >= 0
-                width: parent.width
-                height: 38
-                y: Math.max(0, root.activeNavIndex) * 42
-                radius: Theme.radiusSm
-                color: Theme.accentBg
+            Repeater {
+                model: root.navItems
 
-                Behavior on y {
-                    NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
-                }
+                delegate: Item {
+                    id: navBtn
+                    required property var modelData
+                    readonly property bool selected: root.currentRoute === modelData.route
 
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 3
-                    height: 18
-                    radius: 2
-                    color: Theme.accent
-                }
-            }
+                    width: parent.width
+                    height: 38
+                    scale: navHover.pressed ? 0.96 : 1.0
+                    Behavior on scale { NumberAnimation { duration: 85; easing.type: Easing.OutQuad } }
 
-            Column {
-                width: parent.width
-                spacing: 4
-
-                Repeater {
-                    model: root.navItems
-
-                    delegate: Rectangle {
-                        required property var modelData
-                        readonly property bool selected: root.currentRoute === modelData.route
-
-                        width: parent.width
-                        height: 38
+                    Rectangle {
+                        anchors.fill: parent
                         radius: Theme.radiusSm
-                        color: (!selected && navHover.containsMouse) ? Theme.bgCardHover : "transparent"
-
+                        color: (!navBtn.selected && navHover.containsMouse) ? Theme.bgCardHover : "transparent"
                         Behavior on color { ColorAnimation { duration: 110 } }
+                    }
 
-                        Row {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 11
+                    BounceHighlight {
+                        id: navActiveBg
+                        active: navBtn.selected
+                        barHeight: 18
+                    }
 
-                            Icon {
-                                anchors.verticalCenter: parent.verticalCenter
-                                name: modelData.icon
-                                size: 17
-                                color: selected ? Theme.accent : Theme.textSecondary
-                            }
+                    Row {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 11
 
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: modelData.label
-                                color: selected ? Theme.accent : Theme.textPrimary
-                                font.pixelSize: 14
-                                font.weight: selected ? Font.DemiBold : Font.Medium
-                                elide: Text.ElideRight
-                            }
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: navBtn.modelData.icon
+                            size: 17
+                            color: navBtn.selected ? Theme.accent : Theme.textSecondary
                         }
 
-                        MouseArea {
-                            id: navHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.navigateRequested(modelData.route)
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: navBtn.modelData.label
+                            color: navBtn.selected ? Theme.accent : Theme.textPrimary
+                            font.pixelSize: 14
+                            font.weight: navBtn.selected ? Font.DemiBold : Font.Medium
+                            elide: Text.ElideRight
+
+                            Behavior on color { ColorAnimation { duration: 130 } }
+                        }
+                    }
+
+                    MouseArea {
+                        id: navHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (navBtn.selected)
+                                navActiveBg.pulse()
+                            root.navigateRequested(navBtn.modelData.route)
                         }
                     }
                 }
@@ -207,7 +385,7 @@ Rectangle {
                 width: 4
             }
 
-            delegate: Rectangle {
+            delegate: Item {
                 id: plItem
                 required property string playlistId
                 required property string name
@@ -220,16 +398,25 @@ Rectangle {
 
                 width: playlistList.width
                 height: 36
-                radius: Theme.radiusSm
-                color: isActive
-                    ? Theme.accentBg
-                    : (plMouse.containsMouse ? Theme.bgCardHover : "transparent")
+                scale: plMouse.pressed ? 0.96 : 1.0
+                Behavior on scale { NumberAnimation { duration: 85; easing.type: Easing.OutQuad } }
 
-                Behavior on color { ColorAnimation { duration: 110 } }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusSm
+                    color: (!plItem.isActive && plMouse.containsMouse) ? Theme.bgCardHover : "transparent"
+                    Behavior on color { ColorAnimation { duration: 110 } }
+                }
+
+                BounceHighlight {
+                    id: plActiveBg
+                    active: plItem.isActive
+                    barHeight: 16
+                }
 
                 Row {
                     anchors.fill: parent
-                    anchors.leftMargin: 8
+                    anchors.leftMargin: 10
                     anchors.rightMargin: 8
                     spacing: 9
 
@@ -248,13 +435,15 @@ Rectangle {
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        width: Math.max(24, parent.width - 24 - 18 - songCountText.implicitWidth)
+                        width: Math.max(24, parent.width - 24 - 20 - songCountText.implicitWidth)
                         text: plItem.name
                         textFormat: Text.PlainText
-                        color: isActive ? Theme.accent : Theme.textPrimary
+                        color: plItem.isActive ? Theme.accent : Theme.textPrimary
                         font.pixelSize: 13
-                        font.weight: isActive ? Font.DemiBold : Font.Normal
+                        font.weight: plItem.isActive ? Font.DemiBold : Font.Normal
                         elide: Text.ElideRight
+
+                        Behavior on color { ColorAnimation { duration: 130 } }
                     }
 
                     Text {
@@ -272,7 +461,11 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.playlistRequested(plItem.playlistId)
+                    onClicked: {
+                        if (plItem.isActive)
+                            plActiveBg.pulse()
+                        root.playlistRequested(plItem.playlistId)
+                    }
                 }
             }
 

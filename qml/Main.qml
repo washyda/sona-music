@@ -7,6 +7,7 @@ ApplicationWindow {
     id: win
 
     visible: true
+    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
     width: 1280
     height: 820
     minimumWidth: 960
@@ -15,6 +16,15 @@ ApplicationWindow {
         ? (playerController.currentTitle + " - " + playerController.currentArtist + " · Sona 音乐")
         : "Sona 音乐"
     color: Theme.bgBase
+
+    readonly property bool isWindowed: win.visibility === Window.Windowed
+
+    function toggleMaximize() {
+        if (win.visibility === Window.Maximized || win.visibility === Window.FullScreen)
+            win.showNormal()
+        else
+            win.showMaximized()
+    }
 
     onClosing: function(close) {
         if (trayController.available && !trayController.quitting) {
@@ -51,7 +61,7 @@ ApplicationWindow {
             if (!libraryController.connected && !libraryController.connecting) {
                 win.navIndex = 0
                 win.navHistory = [{ route: "home", kind: "", id: "", genre: "", tab: 0 }]
-                win.nowPlayingOpen = false
+                win.setNowPlayingOpen(false)
                 win.nowPlayingInitialTab = 0
                 win.recordShelfTab = 0
                 win.recordShelfDisplayMode = 0
@@ -104,6 +114,15 @@ ApplicationWindow {
     }
 
     function setNowPlayingOpen(open) {
+        nowPlayingHost.dragging = false
+        if (open) {
+            nowPlayingHost.closing = false
+            nowPlayingHost.dragOffset = 0
+        } else if (nowPlayingHost.isShown && nowPlayingHost.height > 0 && nowPlayingHost.y < nowPlayingHost.height - 0.5) {
+            nowPlayingHost.closing = true
+        } else {
+            nowPlayingHost.closing = false
+        }
         win.nowPlayingOpen = open
     }
 
@@ -331,18 +350,32 @@ ApplicationWindow {
         id: appShell
         anchors.fill: parent
         visible: libraryController.connected
+        clip: true
 
         Item {
             id: appShellBody
-            readonly property bool obscuredByNowPlaying: win.nowPlayingOpen && !npSlideAnim.running && nowPlayingHost.y <= 0
+            readonly property bool obscuredByNowPlaying: win.nowPlayingOpen
+                && !nowPlayingHost.dragging
+                && !npSlideOpenAnim.running
+                && !npSlideCloseAnim.running
+                && nowPlayingHost.y <= 0.5
+            readonly property real dragReveal: nowPlayingHost.dragging
+                ? Math.min(1.0, nowPlayingHost.dragOffset / Math.max(1.0, nowPlayingHost.height * 0.45))
+                : 0.0
             anchors.fill: parent
             visible: !obscuredByNowPlaying
             enabled: !win.nowPlayingOpen
-            scale: win.nowPlayingOpen ? 0.975 : 1.0
-            opacity: win.nowPlayingOpen ? 0.45 : 1.0
+            scale: win.nowPlayingOpen ? (0.975 + 0.025 * dragReveal) : 1.0
+            opacity: win.nowPlayingOpen ? (0.45 + 0.55 * dragReveal) : 1.0
 
-            Behavior on scale { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
-            Behavior on opacity { NumberAnimation { duration: 280; easing.type: Easing.OutQuad } }
+            Behavior on scale {
+                enabled: !nowPlayingHost.dragging
+                NumberAnimation { duration: 320; easing.type: Easing.OutCubic }
+            }
+            Behavior on opacity {
+                enabled: !nowPlayingHost.dragging
+                NumberAnimation { duration: 280; easing.type: Easing.OutQuad }
+            }
 
             Sidebar {
                 id: sidebar
@@ -546,53 +579,104 @@ ApplicationWindow {
                 onOpenNowPlaying: win.openNowPlaying(0)
                 onOpenQueue: win.openNowPlaying(1)
                 onOpenAlbumRequested: function(albumId) {
-                    win.nowPlayingOpen = false
+                    win.setNowPlayingOpen(false)
                     win.openAlbum(albumId)
                 }
                 onOpenArtistRequested: function(artistId) {
-                    win.nowPlayingOpen = false
+                    win.setNowPlayingOpen(false)
                     win.openArtist(artistId)
                 }
             }
         }
 
-        // Slide-up Now Playing unified overlay (lazy-mounted & unloaded after slide-out finishes)
+        // Slide-up/down Now Playing unified overlay (kept mounted until slide-out finishes)
         Item {
             id: nowPlayingHost
+            property real dragOffset: 0
+            property bool dragging: false
+            property bool closing: false
+            readonly property bool isShown: win.nowPlayingOpen || dragging || closing
+
             width: parent.width
             height: parent.height
             state: win.nowPlayingOpen ? "open" : "closed"
-            visible: win.nowPlayingOpen || npSlideAnim.running
+            visible: isShown
+
+            Behavior on dragOffset {
+                enabled: !nowPlayingHost.dragging && win.nowPlayingOpen
+                NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+            }
 
             states: [
                 State {
                     name: "closed"
-                    PropertyChanges { target: nowPlayingHost; y: nowPlayingHost.parent ? nowPlayingHost.parent.height : 0 }
+                    PropertyChanges {
+                        target: nowPlayingHost
+                        y: nowPlayingHost.parent ? nowPlayingHost.parent.height : 0
+                    }
                 },
                 State {
                     name: "open"
-                    PropertyChanges { target: nowPlayingHost; y: 0 }
+                    PropertyChanges {
+                        target: nowPlayingHost
+                        y: nowPlayingHost.dragOffset
+                    }
                 }
             ]
 
-            transitions: Transition {
-                NumberAnimation {
-                    id: npSlideAnim
-                    properties: "y"
-                    duration: 360
-                    easing.type: Easing.OutQuint
+            transitions: [
+                Transition {
+                    from: "closed"
+                    to: "open"
+                    NumberAnimation {
+                        id: npSlideOpenAnim
+                        target: nowPlayingHost
+                        property: "y"
+                        duration: 380
+                        easing.type: Easing.OutQuint
+                    }
+                },
+                Transition {
+                    from: "open"
+                    to: "closed"
+                    SequentialAnimation {
+                        id: npSlideCloseAnim
+                        NumberAnimation {
+                            target: nowPlayingHost
+                            property: "y"
+                            duration: 340
+                            easing.type: nowPlayingHost.dragOffset > 0 ? Easing.OutCubic : Easing.InOutCubic
+                        }
+                        ScriptAction {
+                            script: {
+                                nowPlayingHost.dragOffset = 0
+                                nowPlayingHost.closing = false
+                            }
+                        }
+                    }
                 }
-            }
+            ]
 
             Loader {
                 id: nowPlayingLoader
                 anchors.fill: parent
-                active: libraryController.connected && (win.nowPlayingOpen || npSlideAnim.running)
+                active: libraryController.connected && nowPlayingHost.isShown
                 sourceComponent: NowPlayingView {
                     isOpen: win.nowPlayingOpen
                     activeTab: win.nowPlayingInitialTab
                     onTabSelected: function(idx) { win.nowPlayingInitialTab = idx }
                     onCloseRequested: win.setNowPlayingOpen(false)
+                    onPullOffsetChanged: function(offsetY) {
+                        nowPlayingHost.dragging = true
+                        nowPlayingHost.dragOffset = Math.max(0, offsetY)
+                    }
+                    onPullFinished: function(dismiss) {
+                        nowPlayingHost.dragging = false
+                        if (dismiss)
+                            win.setNowPlayingOpen(false)
+                        else
+                            nowPlayingHost.dragOffset = 0
+                    }
                     onOpenAlbumRequested: function(albumId) {
                         win.setNowPlayingOpen(false)
                         win.openAlbum(albumId)
@@ -603,6 +687,82 @@ ApplicationWindow {
                     }
                 }
             }
+        }
+    }
+
+    // Persistent top-left Cutefish/macOS-style traffic light controls across all views
+    WindowControls {
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.leftMargin: 15
+        anchors.topMargin: 17
+        z: 50
+        windowActive: win.active
+        maximized: win.visibility === Window.Maximized || win.visibility === Window.FullScreen
+        onCloseClicked: win.close()
+        onMinimizeClicked: win.showMinimized()
+        onMaximizeClicked: win.toggleMaximize()
+    }
+
+    // Subtle hairline outline when frameless window is unmaximized
+    Rectangle {
+        anchors.fill: parent
+        color: "transparent"
+        border.width: win.isWindowed ? 1 : 0
+        border.color: Theme.borderSubtle
+        z: 55
+    }
+
+    // Native compositor edge/corner resize grips for frameless windowed mode
+    Item {
+        anchors.fill: parent
+        visible: win.isWindowed
+        z: 60
+        readonly property int grip: 6
+
+        MouseArea {
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+            anchors.leftMargin: parent.grip; anchors.rightMargin: parent.grip; height: parent.grip
+            cursorShape: Qt.SizeVerCursor
+            onPressed: win.startSystemResize(Qt.TopEdge)
+        }
+        MouseArea {
+            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+            anchors.leftMargin: parent.grip; anchors.rightMargin: parent.grip; height: parent.grip
+            cursorShape: Qt.SizeVerCursor
+            onPressed: win.startSystemResize(Qt.BottomEdge)
+        }
+        MouseArea {
+            anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left
+            anchors.topMargin: parent.grip; anchors.bottomMargin: parent.grip; width: parent.grip
+            cursorShape: Qt.SizeHorCursor
+            onPressed: win.startSystemResize(Qt.LeftEdge)
+        }
+        MouseArea {
+            anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: parent.right
+            anchors.topMargin: parent.grip; anchors.bottomMargin: parent.grip; width: parent.grip
+            cursorShape: Qt.SizeHorCursor
+            onPressed: win.startSystemResize(Qt.RightEdge)
+        }
+        MouseArea {
+            anchors.left: parent.left; anchors.top: parent.top; width: parent.grip * 2; height: parent.grip * 2
+            cursorShape: Qt.SizeFDiagCursor
+            onPressed: win.startSystemResize(Qt.TopEdge | Qt.LeftEdge)
+        }
+        MouseArea {
+            anchors.right: parent.right; anchors.top: parent.top; width: parent.grip * 2; height: parent.grip * 2
+            cursorShape: Qt.SizeBDiagCursor
+            onPressed: win.startSystemResize(Qt.TopEdge | Qt.RightEdge)
+        }
+        MouseArea {
+            anchors.left: parent.left; anchors.bottom: parent.bottom; width: parent.grip * 2; height: parent.grip * 2
+            cursorShape: Qt.SizeBDiagCursor
+            onPressed: win.startSystemResize(Qt.BottomEdge | Qt.LeftEdge)
+        }
+        MouseArea {
+            anchors.right: parent.right; anchors.bottom: parent.bottom; width: parent.grip * 2; height: parent.grip * 2
+            cursorShape: Qt.SizeFDiagCursor
+            onPressed: win.startSystemResize(Qt.BottomEdge | Qt.RightEdge)
         }
     }
 }

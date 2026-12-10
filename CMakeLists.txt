@@ -63,6 +63,7 @@ set(QML_FILES
     qml/components/SegmentedTabs.qml
     qml/components/Sidebar.qml
     qml/components/TopBar.qml
+    qml/components/WindowControls.qml
     qml/components/PlayerDock.qml
     qml/components/AlbumCard.qml
     qml/components/TrackRow.qml
@@ -143,6 +144,7 @@ qt_add_shaders(sona-music "yesplaymusic_shaders"
         shaders/rounded_image.frag
         shaders/ambient_mesh.frag
         shaders/lyrics_viewport.frag
+        shaders/breathing_dots.frag
 )
 
 target_link_libraries(sona-music PRIVATE

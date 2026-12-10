@@ -31,18 +31,173 @@ Rectangle {
 
     height: 56
     radius: Theme.radiusMd
-    color: {
-        if (isCurrentTrack)
-            return Theme.accentBg
-        if (anyHover)
-            return Theme.bgCardHover
-        return "transparent"
-    }
-    border.width: isCurrentTrack ? 1 : 0
-    border.color: Theme.accentBorder
-    antialiasing: true
+    color: "transparent"
+    scale: rowHover.pressed ? 0.985 : 1.0
+    Behavior on scale { NumberAnimation { duration: 85; easing.type: Easing.OutQuad } }
 
-    Behavior on color { ColorAnimation { duration: 120 } }
+    Rectangle {
+        anchors.fill: parent
+        radius: root.radius
+        color: (!root.isCurrentTrack && root.anyHover) ? Theme.bgCardHover : "transparent"
+        antialiasing: true
+        Behavior on color { ColorAnimation { duration: 110 } }
+    }
+
+    // In-place bounce light-up highlight matching SegmentedTabs and Sidebar
+    Rectangle {
+        id: activeBg
+        anchors.fill: parent
+        radius: root.radius
+        color: Theme.accentBg
+        border.width: 1
+        border.color: Theme.accentBorder
+        antialiasing: true
+        opacity: 0.0
+        scale: 0.965
+        visible: opacity > 0.005
+        state: root.isCurrentTrack ? "active" : "inactive"
+
+        Rectangle {
+            id: trackFlash
+            anchors.fill: parent
+            radius: parent.radius
+            color: Theme.accent
+            opacity: 0.0
+            visible: opacity > 0.005
+            antialiasing: true
+        }
+
+        Rectangle {
+            id: trackBar
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: 3
+            height: 8
+            radius: 2
+            color: Theme.accent
+        }
+
+        ParallelAnimation {
+            id: clickPulse
+            NumberAnimation {
+                target: activeBg
+                property: "scale"
+                from: 0.98
+                to: 1.0
+                duration: 280
+                easing.type: Easing.OutBack
+                easing.overshoot: 1.65
+            }
+            SequentialAnimation {
+                NumberAnimation {
+                    target: trackFlash
+                    property: "opacity"
+                    to: 0.18
+                    duration: 80
+                    easing.type: Easing.OutQuad
+                }
+                NumberAnimation {
+                    target: trackFlash
+                    property: "opacity"
+                    to: 0.0
+                    duration: 230
+                    easing.type: Easing.OutCubic
+                }
+            }
+        }
+
+        states: [
+            State {
+                name: "active"
+                PropertyChanges { target: activeBg; opacity: 1.0; scale: 1.0 }
+                PropertyChanges { target: trackBar; height: 24 }
+            },
+            State {
+                name: "inactive"
+                PropertyChanges { target: activeBg; opacity: 0.0; scale: 0.965 }
+                PropertyChanges { target: trackBar; height: 8 }
+            }
+        ]
+
+        transitions: [
+            Transition {
+                from: "inactive"
+                to: "active"
+                ParallelAnimation {
+                    NumberAnimation {
+                        target: activeBg
+                        property: "opacity"
+                        duration: 170
+                        easing.type: Easing.OutCubic
+                    }
+                    NumberAnimation {
+                        target: activeBg
+                        property: "scale"
+                        from: 0.965
+                        to: 1.0
+                        duration: 330
+                        easing.type: Easing.OutBack
+                        easing.overshoot: 1.7
+                    }
+                    NumberAnimation {
+                        target: trackBar
+                        property: "height"
+                        from: 8
+                        to: 24
+                        duration: 320
+                        easing.type: Easing.OutBack
+                        easing.overshoot: 1.8
+                    }
+                    SequentialAnimation {
+                        NumberAnimation {
+                            target: trackFlash
+                            property: "opacity"
+                            to: 0.20
+                            duration: 85
+                            easing.type: Easing.OutQuad
+                        }
+                        NumberAnimation {
+                            target: trackFlash
+                            property: "opacity"
+                            to: 0.0
+                            duration: 245
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+                }
+            },
+            Transition {
+                from: "active"
+                to: "inactive"
+                ParallelAnimation {
+                    NumberAnimation {
+                        target: activeBg
+                        property: "opacity"
+                        duration: 155
+                        easing.type: Easing.OutQuad
+                    }
+                    NumberAnimation {
+                        target: activeBg
+                        property: "scale"
+                        duration: 170
+                        easing.type: Easing.OutCubic
+                    }
+                    NumberAnimation {
+                        target: trackBar
+                        property: "height"
+                        duration: 150
+                        easing.type: Easing.OutQuad
+                    }
+                    NumberAnimation {
+                        target: trackFlash
+                        property: "opacity"
+                        to: 0.0
+                        duration: 80
+                    }
+                }
+            }
+        ]
+    }
 
     MouseArea {
         id: rowHover
@@ -50,10 +205,12 @@ Rectangle {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: {
-            if (root.isCurrentTrack && typeof playerController !== "undefined")
+            if (root.isCurrentTrack && typeof playerController !== "undefined") {
+                clickPulse.restart()
                 playerController.togglePlayPause()
-            else
+            } else {
                 root.playRequested()
+            }
         }
     }
 
@@ -117,6 +274,8 @@ Rectangle {
                     font.weight: root.isCurrentTrack ? Font.DemiBold : Font.Medium
                     elide: Text.ElideRight
                     anchors.verticalCenter: parent.verticalCenter
+
+                    Behavior on color { ColorAnimation { duration: 130 } }
                 }
 
                 Rectangle {

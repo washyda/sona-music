@@ -20,6 +20,8 @@ Item {
 
     signal tabSelected(int index)
     signal closeRequested()
+    signal pullOffsetChanged(real offsetY)
+    signal pullFinished(bool dismiss)
     signal openAlbumRequested(string albumId)
     signal openArtistRequested(string artistId)
 
@@ -87,18 +89,51 @@ Item {
         onWheel: function(event) { event.accepted = true }
     }
 
-    // Top bar
+    // Top bar (aligned with top-left window traffic lights; drag empty area to move window)
     Item {
         id: npTopBar
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        height: 66
+        height: 56
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            property real pressX: 0
+            property real pressY: 0
+            property bool moveStarted: false
+
+            onPressed: function(mouse) {
+                pressX = mouse.x
+                pressY = mouse.y
+                moveStarted = false
+            }
+            onPositionChanged: function(mouse) {
+                if (!pressed || moveStarted || !Window.window)
+                    return
+                if (Math.abs(mouse.x - pressX) >= 3 || Math.abs(mouse.y - pressY) >= 3) {
+                    moveStarted = true
+                    Window.window.startSystemMove()
+                }
+            }
+            onReleased: moveStarted = false
+            onCanceled: moveStarted = false
+            onDoubleClicked: {
+                const w = Window.window
+                if (!w)
+                    return
+                if (w.visibility === Window.Maximized || w.visibility === Window.FullScreen)
+                    w.showNormal()
+                else
+                    w.showMaximized()
+            }
+        }
 
         Row {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: 28
+            anchors.leftMargin: 94
             spacing: 10
 
             Rectangle {
@@ -120,23 +155,71 @@ Item {
             }
         }
 
-        // Center drag pill
-        Rectangle {
+        // Interactive center drag pill (click or pull downward to slide Now Playing closed)
+        Item {
             anchors.centerIn: parent
-            width: 48
-            height: 5
-            radius: 3
-            color: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.22)
+            width: 140
+            height: 34
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: sheetDragArea.containsMouse || sheetDragArea.pressed ? 56 : 48
+                height: 5
+                radius: 3
+                color: Qt.rgba(
+                    Theme.textPrimary.r,
+                    Theme.textPrimary.g,
+                    Theme.textPrimary.b,
+                    sheetDragArea.containsMouse || sheetDragArea.pressed ? 0.40 : 0.22)
+
+                Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                Behavior on color { ColorAnimation { duration: 140 } }
+            }
+
+            MouseArea {
+                id: sheetDragArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                property real pressSceneY: 0
+                property real lastOffset: 0
+                property bool moved: false
+
+                onPressed: function(mouse) {
+                    pressSceneY = mapToItem(null, mouse.x, mouse.y).y
+                    lastOffset = 0
+                    moved = false
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed)
+                        return
+                    const curSceneY = mapToItem(null, mouse.x, mouse.y).y
+                    const dy = Math.max(0, curSceneY - pressSceneY)
+                    if (dy > 3)
+                        moved = true
+                    if (!moved)
+                        return
+                    lastOffset = dy
+                    root.pullOffsetChanged(dy)
+                }
+                onReleased: {
+                    if (!moved)
+                        root.pullFinished(true)
+                    else
+                        root.pullFinished(lastOffset > Math.min(140, root.height * 0.18))
+                }
+                onCanceled: root.pullFinished(false)
+            }
         }
 
         // Collapse button
         Rectangle {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            anchors.rightMargin: 28
-            width: 38
-            height: 38
-            radius: 19
+            anchors.rightMargin: 20
+            width: 36
+            height: 36
+            radius: 18
             color: closeHover.containsMouse
                 ? Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.16)
                 : Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.08)
