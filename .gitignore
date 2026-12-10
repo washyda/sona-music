@@ -1,0 +1,7 @@
+/build
+/build-rpm
+/build-*
+/dist/*.rpm
+.cache/
+.qmlls.ini
+CMakeLists.txt.user*

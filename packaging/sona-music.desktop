@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Sona 音乐
+Name[en]=Sona Music
+Comment=现代高刷 Navidrome 与 Subsonic 桌面音乐播放器
+Comment[en]=Modern high-refresh-rate Navidrome and Subsonic music player
+Exec=sona-music
+Icon=sona-music
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;audio;player;subsonic;navidrome;sona;
+StartupNotify=true
+StartupWMClass=sona-music
+Actions=Quit;
+
+[Desktop Action Quit]
+Name=退出 Sona 音乐
+Name[en]=Quit Sona Music
+Exec=sona-music --quit

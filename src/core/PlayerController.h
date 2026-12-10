@@ -1,0 +1,173 @@
+#pragma once
+
+#include "Models.h"
+
+#include <QAudioOutput>
+#include <QElapsedTimer>
+#include <QMediaPlayer>
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QTimer>
+#include <QVector>
+
+class CoverColorExtractor;
+class CoverImageProvider;
+class LyricsController;
+class SettingsStore;
+class SubsonicClient;
+
+class PlayerController : public QObject {
+    Q_OBJECT
+
+    Q_PROPERTY(TrackListModel* queueModel READ queueModel CONSTANT)
+    Q_PROPERTY(TrackListModel* similarSongsModel READ similarSongsModel CONSTANT)
+
+    Q_PROPERTY(bool hasTrack READ hasTrack NOTIFY trackChanged)
+    Q_PROPERTY(QString currentTrackId READ currentTrackId NOTIFY trackChanged)
+    Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY trackChanged)
+    Q_PROPERTY(QString currentArtist READ currentArtist NOTIFY trackChanged)
+    Q_PROPERTY(QString currentArtistId READ currentArtistId NOTIFY trackChanged)
+    Q_PROPERTY(QString currentAlbum READ currentAlbum NOTIFY trackChanged)
+    Q_PROPERTY(QString currentAlbumId READ currentAlbumId NOTIFY trackChanged)
+    Q_PROPERTY(QString currentCoverId READ currentCoverId NOTIFY trackChanged)
+    Q_PROPERTY(QString currentAudioBadge READ currentAudioBadge NOTIFY trackChanged)
+    Q_PROPERTY(bool currentStarred READ currentStarred NOTIFY trackChanged)
+    Q_PROPERTY(int currentIndex READ currentIndex NOTIFY trackChanged)
+
+    Q_PROPERTY(bool playing READ playing NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool buffering READ buffering NOTIFY playbackStateChanged)
+    Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY progressChanged)
+    Q_PROPERTY(qint64 durationMs READ durationMs NOTIFY progressChanged)
+    Q_PROPERTY(QString positionText READ positionText NOTIFY clockTextChanged)
+    Q_PROPERTY(QString remainingText READ remainingText NOTIFY clockTextChanged)
+    Q_PROPERTY(QString durationText READ durationText NOTIFY clockTextChanged)
+    Q_PROPERTY(double progress READ progress NOTIFY progressChanged)
+
+    Q_PROPERTY(bool shuffle READ shuffle NOTIFY modesChanged)
+    Q_PROPERTY(int repeatMode READ repeatMode NOTIFY modesChanged)
+    Q_PROPERTY(double volume READ volume NOTIFY audioChanged)
+    Q_PROPERTY(bool muted READ muted NOTIFY audioChanged)
+    Q_PROPERTY(QString errorText READ errorText NOTIFY playbackStateChanged)
+
+public:
+    explicit PlayerController(
+        SubsonicClient* client,
+        SettingsStore* settings,
+        LyricsController* lyrics,
+        CoverColorExtractor* colorExtractor,
+        CoverImageProvider* coverProvider,
+        QObject* parent = nullptr);
+    ~PlayerController() override;
+
+    TrackListModel* queueModel() { return &m_queue; }
+    TrackListModel* similarSongsModel() { return &m_similarSongs; }
+
+    bool hasTrack() const { return m_currentIndex >= 0 && m_currentIndex < m_queue.items().size(); }
+    QString currentTrackId() const;
+    QString currentTitle() const;
+    QString currentArtist() const;
+    QString currentArtistId() const;
+    QString currentAlbum() const;
+    QString currentAlbumId() const;
+    QString currentCoverId() const;
+    QString currentAudioBadge() const;
+    bool currentStarred() const;
+    int currentIndex() const { return m_currentIndex; }
+
+    bool playing() const { return m_player.playbackState() == QMediaPlayer::PlayingState; }
+    bool buffering() const;
+    qint64 positionMs() const { return m_positionMs; }
+    qint64 durationMs() const;
+    QString positionText() const;
+    QString remainingText() const;
+    QString durationText() const;
+    double progress() const;
+
+    bool shuffle() const;
+    int repeatMode() const;
+    double volume() const;
+    bool muted() const { return m_muted; }
+    QString errorText() const { return m_errorText; }
+
+    Q_INVOKABLE void playFromModel(TrackListModel* sourceModel, int startIndex);
+    Q_INVOKABLE void playShuffledFromModel(TrackListModel* sourceModel);
+    Q_INVOKABLE void playAlbum(const QString& albumId);
+    Q_INVOKABLE void playPlaylist(const QString& playlistId);
+    Q_INVOKABLE void jumpToQueueIndex(int index);
+
+    Q_INVOKABLE void togglePlayPause();
+    Q_INVOKABLE void next();
+    Q_INVOKABLE void previous();
+    Q_INVOKABLE void seekFraction(double fraction);
+    Q_INVOKABLE void seekMs(qint64 ms);
+    Q_INVOKABLE void setVolume(double volume);
+    Q_INVOKABLE void toggleMute();
+    Q_INVOKABLE void toggleShuffle();
+    Q_INVOKABLE void cycleRepeat();
+
+    Q_INVOKABLE void syncStarred(const QString& songId, bool starred);
+    Q_INVOKABLE void resetForDisconnect();
+
+signals:
+    void trackChanged();
+    void playbackStateChanged();
+    void progressChanged();
+    void clockTextChanged();
+    void modesChanged();
+    void audioChanged();
+
+private:
+    void playTrackAtIndex(int index);
+    void startStreamForCurrent();
+    void handleMediaStatusChanged(QMediaPlayer::MediaStatus status);
+    bool stabilizeSeekPosition(qint64* effectivePos);
+    void handleSeekSettleTimeout();
+    void cancelPrefetchedCovers();
+    void maybeSubmitScrobble(qint64 posMs);
+    void maybePrefetchNextTrack(qint64 posMs);
+    int peekNextTrackIndex() const;
+    int nextTrackIndex(bool manualAdvance) const;
+    int previousTrackIndex() const;
+
+    QPointer<SubsonicClient> m_client;
+    QPointer<SettingsStore> m_settings;
+    QPointer<LyricsController> m_lyrics;
+    QPointer<CoverColorExtractor> m_colorExtractor;
+    QPointer<CoverImageProvider> m_coverProvider;
+
+    QMediaPlayer m_player;
+    QAudioOutput m_audioOutput;
+
+    TrackListModel m_queue;
+    TrackListModel m_similarSongs;
+    int m_currentIndex = -1;
+    qint64 m_positionMs = 0;
+    qint64 m_lastEmittedProgressMs = -1;
+    qint64 m_lastEmittedSecond = -1;
+    qint64 m_lastEmittedDurationSec = -1;
+    qint64 m_mediaDurationMs = 0;
+    bool m_muted = false;
+    double m_fallbackVolume = 0.85;
+    QString m_errorText;
+    quint64 m_playGeneration = 0;
+    quint64 m_queueFetchGeneration = 0;
+    bool m_hasActiveStream = false;
+    bool m_awaitingMediaLoad = false;
+    bool m_desiredPlaying = false;
+    bool m_endedAtTail = false;
+    qint64 m_deferredSeekMs = -1;
+    bool m_scrobbleSubmitted = false;
+    QString m_prefetchedForTrackId;
+    QVector<quint64> m_prefetchCoverIds;
+
+    bool m_transcodingStream = false;
+    QString m_activeFormat;
+    int m_activeMaxBitRate = 0;
+    qint64 m_streamOffsetMs = 0;
+    bool m_restartingForSeek = false;
+    qint64 m_pendingSeekTargetMs = -1;
+    qint64 m_pendingSeekFromMs = -1;
+    QElapsedTimer m_pendingSeekTimer;
+    QTimer m_seekSettleTimer;
+};

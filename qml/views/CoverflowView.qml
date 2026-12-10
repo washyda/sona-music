@@ -1,0 +1,382 @@
+import QtQuick
+import QtQuick.Controls
+import YesPlayMusic
+
+Item {
+    id: root
+
+    property bool isActiveView: false
+    // 0 = Albums, 1 = Playlists
+    property int sourceMode: 0
+
+    signal openAlbumRequested(string albumId)
+    signal openPlaylistRequested(string playlistId)
+
+    property int modelEpoch: 0
+    property real wheelAccum: 0
+
+    readonly property var activeModel: sourceMode === 0
+        ? libraryController.libraryAlbums
+        : libraryController.playlists
+
+    Connections {
+        target: root.activeModel
+        function onModelReset() { root.modelEpoch += 1 }
+        function onRowsInserted() { root.modelEpoch += 1 }
+        function onRowsRemoved() { root.modelEpoch += 1 }
+        function onDataChanged() { root.modelEpoch += 1 }
+    }
+
+    onIsActiveViewChanged: {
+        if (isActiveView)
+            coverFlow.forceActiveFocus()
+    }
+    Component.onCompleted: {
+        if (isActiveView)
+            coverFlow.forceActiveFocus()
+    }
+
+    // Ambient backdrop responding to centered cover or theme
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.isDark ? 0.14 : 0.08) }
+            GradientStop { position: 0.55; color: Theme.bgBase }
+            GradientStop { position: 1.0; color: Theme.bgBase }
+        }
+    }
+
+    // Header + Source Switcher
+    Row {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 28
+        z: 10
+
+        Column {
+            spacing: 4
+            width: parent.width - sourceSwitch.width
+
+            Text {
+                text: "3D Coverflow 唱片墙"
+                color: Theme.textPrimary
+                font.pixelSize: 26
+                font.weight: Font.Bold
+            }
+
+            Text {
+                text: "使用鼠标滚轮、拖拽或左右方向键翻阅唱片 · 回车立即播放"
+                color: Theme.textSecondary
+                font.pixelSize: 13
+            }
+        }
+
+        SegmentedTabs {
+            id: sourceSwitch
+            anchors.verticalCenter: parent.verticalCenter
+            tabHeight: 36
+            horizontalPadding: 20
+            fontSize: 12
+            currentIndex: root.sourceMode
+            items: [
+                { label: "专辑" },
+                { label: "歌单" }
+            ]
+            onActivated: function(idx) {
+                root.sourceMode = idx
+                if (idx === 1)
+                    libraryController.ensurePlaylistsLoaded()
+            }
+        }
+    }
+
+    // 3D PathView Coverflow
+    PathView {
+        id: coverFlow
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenterOffset: -18
+        height: 400
+        model: root.activeModel
+        visible: count > 0
+        interactive: count > 1
+        pathItemCount: 7
+        preferredHighlightBegin: 0.5
+        preferredHighlightEnd: 0.5
+        highlightRangeMode: PathView.StrictlyEnforceRange
+        highlightMoveDuration: 360
+        dragMargin: width
+        focus: root.isActiveView
+
+        Keys.onLeftPressed: if (count > 1) decrementCurrentIndex()
+        Keys.onRightPressed: if (count > 1) incrementCurrentIndex()
+        Keys.onReturnPressed: playCurrentCover()
+        Keys.onEnterPressed: playCurrentCover()
+
+        path: Path {
+            startX: 0
+            startY: coverFlow.height / 2
+
+            PathAttribute { name: "coverScale"; value: 0.62 }
+            PathAttribute { name: "coverAngle"; value: 52 }
+            PathAttribute { name: "coverZ"; value: 1 }
+            PathAttribute { name: "coverOpacity"; value: 0.45 }
+
+            PathLine {
+                x: coverFlow.width * 0.30
+                y: coverFlow.height / 2
+            }
+            PathAttribute { name: "coverScale"; value: 0.80 }
+            PathAttribute { name: "coverAngle"; value: 36 }
+            PathAttribute { name: "coverZ"; value: 25 }
+            PathAttribute { name: "coverOpacity"; value: 0.78 }
+
+            PathLine {
+                x: coverFlow.width * 0.50
+                y: coverFlow.height / 2
+            }
+            PathAttribute { name: "coverScale"; value: 1.0 }
+            PathAttribute { name: "coverAngle"; value: 0 }
+            PathAttribute { name: "coverZ"; value: 100 }
+            PathAttribute { name: "coverOpacity"; value: 1.0 }
+
+            PathLine {
+                x: coverFlow.width * 0.70
+                y: coverFlow.height / 2
+            }
+            PathAttribute { name: "coverScale"; value: 0.80 }
+            PathAttribute { name: "coverAngle"; value: -36 }
+            PathAttribute { name: "coverZ"; value: 25 }
+            PathAttribute { name: "coverOpacity"; value: 0.78 }
+
+            PathLine {
+                x: coverFlow.width
+                y: coverFlow.height / 2
+            }
+            PathAttribute { name: "coverScale"; value: 0.62 }
+            PathAttribute { name: "coverAngle"; value: -52 }
+            PathAttribute { name: "coverZ"; value: 1 }
+            PathAttribute { name: "coverOpacity"; value: 0.45 }
+        }
+
+        delegate: Item {
+            required property int index
+            required property string name
+            required property string coverArtId
+
+            readonly property real cardScale: PathView.coverScale !== undefined ? PathView.coverScale : 1.0
+            readonly property real cardAngle: PathView.coverAngle !== undefined ? PathView.coverAngle : 0.0
+            readonly property real cardOpacity: PathView.coverOpacity !== undefined ? PathView.coverOpacity : 1.0
+            readonly property bool isCenter: PathView.isCurrentItem
+
+            width: 280
+            height: 340
+            scale: cardScale
+            z: PathView.coverZ !== undefined ? PathView.coverZ : 1
+            opacity: cardOpacity
+
+            transform: Rotation {
+                origin.x: width / 2
+                origin.y: height / 2
+                axis { x: 0; y: 1; z: 0 }
+                angle: cardAngle
+            }
+
+            Column {
+                anchors.centerIn: parent
+                spacing: 0
+
+                RoundedImage {
+                    id: mainCover
+                    width: 266
+                    height: 266
+                    radius: Theme.radiusLg
+                    source: coverArtId.length > 0
+                        ? ("image://cover/" + encodeURIComponent(coverArtId) + "?size=512")
+                        : ""
+                    sourceSizeWidth: 512
+                    cacheImage: false
+                    fallbackIcon: "disc"
+                    fallbackIconSize: 64
+                    bgColor: Theme.bgCard
+                    borderWidth: isCenter ? 2 : 1
+                    borderColor: isCenter ? Theme.accent : Theme.borderSubtle
+                }
+
+                // Soft Rounded Floor Reflection Strip reusing the bottom rim of mainCover
+                Item {
+                    width: 266
+                    height: 46
+                    clip: true
+
+                    ShaderEffectSource {
+                        width: 266
+                        height: 46
+                        live: true
+                        hideSource: false
+                        sourceItem: mainCover
+                        sourceRect: Qt.rect(0, mainCover.height - 46, mainCover.width, 46)
+                        opacity: isCenter ? 0.24 : 0.10
+                        transform: Scale { yScale: -1; origin.y: 23 }
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: Qt.rgba(Theme.bgBase.r, Theme.bgBase.g, Theme.bgBase.b, 0.25) }
+                            GradientStop { position: 1.0; color: Theme.bgBase }
+                        }
+                    }
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (!isCenter)
+                        coverFlow.currentIndex = index
+                    else
+                        root.openCurrentDetail()
+                }
+            }
+        }
+    }
+
+    // Wheel scroll handler over Coverflow
+    MouseArea {
+        anchors.fill: coverFlow
+        enabled: coverFlow.visible && coverFlow.count > 1
+        acceptedButtons: Qt.NoButton
+        onWheel: function(wheel) {
+            const delta = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.angleDelta.x
+            if (delta === 0) {
+                wheel.accepted = false
+                return
+            }
+            root.wheelAccum += delta
+            if (Math.abs(root.wheelAccum) < 120)
+                return
+            if (root.wheelAccum > 0)
+                coverFlow.decrementCurrentIndex()
+            else
+                coverFlow.incrementCurrentIndex()
+            root.wheelAccum = 0
+        }
+    }
+
+    // Centered Metadata & Action Controls at bottom
+    Column {
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 34
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(540, parent.width - 80)
+        spacing: 12
+        visible: coverFlow.count > 0
+
+        readonly property var currentEntry: (root.modelEpoch >= 0 && root.activeModel && root.activeModel.count > 0)
+            ? root.activeModel.get(coverFlow.currentIndex)
+            : null
+
+        Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: (parent.currentEntry && parent.currentEntry.name) ? parent.currentEntry.name : ""
+            textFormat: Text.PlainText
+            color: Theme.textPrimary
+            font.pixelSize: 21
+            font.weight: Font.Bold
+            elide: Text.ElideRight
+        }
+
+        Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: {
+                const e = parent.currentEntry
+                if (!e || !e.name) return ""
+                if (root.sourceMode === 0)
+                    return (e.artist || "") + (e.year > 0 ? (" · " + e.year) : "")
+                return (e.songCount || 0) + " 首曲目"
+            }
+            textFormat: Text.PlainText
+            color: Theme.textSecondary
+            font.pixelSize: 14
+            elide: Text.ElideRight
+        }
+
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 12
+
+            Rectangle {
+                height: 38
+                width: 118
+                radius: 19
+                color: cfPlayHover.containsMouse ? Theme.accentSoft : Theme.accent
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Icon { name: "play"; size: 14; color: "#FFFFFF"; anchors.verticalCenter: parent.verticalCenter }
+                    Text { text: "立即播放"; color: "#FFFFFF"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                }
+
+                MouseArea {
+                    id: cfPlayHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.playCurrentCover()
+                }
+            }
+
+            Rectangle {
+                height: 38
+                width: 112
+                radius: 19
+                color: cfDetailHover.containsMouse ? Theme.bgCardHover : Theme.bgElevated
+                border.width: 1
+                border.color: Theme.borderSubtle
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "查看详情"
+                    color: Theme.textPrimary
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+
+                MouseArea {
+                    id: cfDetailHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.openCurrentDetail()
+                }
+            }
+        }
+    }
+
+    function playCurrentCover() {
+        if (!activeModel || coverFlow.count <= 0) return
+        const entry = activeModel.get(coverFlow.currentIndex)
+        if (!entry) return
+        if (sourceMode === 0 && entry.albumId)
+            playerController.playAlbum(entry.albumId)
+        else if (sourceMode !== 0 && entry.playlistId)
+            playerController.playPlaylist(entry.playlistId)
+    }
+
+    function openCurrentDetail() {
+        if (!activeModel || coverFlow.count <= 0) return
+        const entry = activeModel.get(coverFlow.currentIndex)
+        if (!entry) return
+        if (sourceMode === 0 && entry.albumId)
+            root.openAlbumRequested(entry.albumId)
+        else if (sourceMode !== 0 && entry.playlistId)
+            root.openPlaylistRequested(entry.playlistId)
+    }
+}

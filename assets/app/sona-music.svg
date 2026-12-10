@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="52%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#EC4899"/>
+    </linearGradient>
+    <radialGradient id="vinylSheen" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.24"/>
+    </radialGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#bgGrad)"/>
+  <circle cx="256" cy="256" r="168" fill="#11131B" fill-opacity="0.34"/>
+  <circle cx="256" cy="256" r="166" fill="url(#vinylSheen)"/>
+  <circle cx="256" cy="256" r="142" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
+  <circle cx="256" cy="256" r="114" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
+  <circle cx="256" cy="256" r="82" fill="#ffffff" fill-opacity="0.14"/>
+  <path d="M312 154v136.5c0 24.577-21.49 44.5-48 44.5s-48-19.923-48-44.5 21.49-44.5 48-44.5c9.89 0 19.082 2.77 26.719 7.516V188.5l-94 22.875v108.125c0 24.577-21.49 44.5-48 44.5s-48-19.923-48-44.5 21.49-44.5 48-44.5c9.89 0 19.082 2.77 26.719 7.516V177.2c0-11.09 7.64-20.72 18.425-23.346l98-23.854C302.186 127.484 312 135.335 312 146.5V154z" fill="#ffffff" transform="translate(36 22) scale(0.86)"/>
+</svg>
