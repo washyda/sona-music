@@ -1,11 +1,11 @@
-# YesPlayMusic Qt (Navidrome Client)
+# Sona Music (Navidrome & OpenSubsonic Client)
 
 一个使用 **C++20 + Qt 6 Quick (QML)** 编写的跨平台桌面音乐播放器，UI 对照 [qier222/YesPlayMusic](https://github.com/qier222/YesPlayMusic) 新版视觉体系设计并直接对接 **Navidrome / OpenSubsonic** API。
 
 ## 特性与设计取舍
 
 ### 保留与还原
-- **双模式唱片架（Record Shelf）**：支持站立书脊唱片架视图（鼠标悬停抽出预览与快捷播放）与专辑封面网格视图切换，支持曲库排序、按月份分组歌曲、艺术家气泡墙与歌单网格。
+- **双模式唱片架（Record Shelf）**：支持站立书脊唱片架视图（鼠标悬停抽出预览与快捷播放）与专辑封面网格视图切换，支持曲库排序、曲库歌曲分页滚动加载、艺术家气泡墙与歌单网格。
 - **3D Coverflow**：支持鼠标拖拽、滚轮及键盘左右键切换的透视封面流浏览。
 - **动态封面取色与 6 套预设强调色**：基于当前播放封面异步提取主辅色生成沉浸式背景流光，并内置 `Lilac / Sky / Mint / Sun / Rose / Flame` 强调色与深/浅/跟随系统外观。
 - **一体化 Now Playing 页面**：同步歌词（支持翻译双行、距离透明度衰减、悬停高亮、点击跳转与间奏提示）、实时播放队列、相似推荐同屏切换。

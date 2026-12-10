@@ -73,6 +73,7 @@ private:
         QPointer<QNetworkReply> reply;
         QVector<Subscriber> subscribers;
         quint64 epoch = 0;
+        quint64 token = 0;
         bool decoding = false;
     };
 
@@ -116,6 +117,7 @@ private:
     QVector<QString> m_lifoOrder;
     QHash<QString, ActiveDownload> m_activeDownloads;
     QHash<RequestId, QString> m_requestToKey;
+    quint64 m_nextDownloadToken = 1;
 
     // Must remain last so worker threads finish before any other member is destroyed.
     QThreadPool m_workerPool;

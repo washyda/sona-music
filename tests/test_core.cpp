@@ -6,6 +6,7 @@
 #include "core/SettingsStore.h"
 #include "core/SubsonicClient.h"
 
+#include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -84,6 +85,72 @@ void SonaCoreTests::subsonicEncodingSanitizationAndEditorial() {
         QVERIFY2(!cleanBio.contains(QLatin1Char('<')), qPrintable(cleanBio));
         QVERIFY2(!cleanBio.contains(QLatin1Char('>')), qPrintable(cleanBio));
         QCOMPARE(cleanBio, QStringLiteral("Hello  world"));
+
+        // Numeric JSON IDs, boolean starred flags, and scrobble time= parameter
+        QTcpServer compatServer;
+        QVERIFY(compatServer.listen(QHostAddress::LocalHost, 0));
+        QByteArray lastScrobbleReq;
+        connect(&compatServer, &QTcpServer::newConnection, &compatServer, [&compatServer, &lastScrobbleReq]() {
+            if (QTcpSocket* sock = compatServer.nextPendingConnection()) {
+                connect(sock, &QTcpSocket::readyRead, sock, [sock, &lastScrobbleReq]() {
+                    const QByteArray req = sock->readAll();
+                    QByteArray body;
+                    if (req.contains("getPlaylists")) {
+                        body = R"({"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":42,"name":"Numeric PL","coverArt":99,"songCount":3,"duration":600}]}}})";
+                    } else if (req.contains("getAlbum")) {
+                        body = R"({"subsonic-response":{"status":"ok","album":{"id":7,"name":"NumAlb","artistId":11,"starred":true,"song":[{"id":101,"title":"T","albumId":7,"artistId":11,"starred":true,"duration":180}]}}})";
+                    } else {
+                        if (req.contains("scrobble")) {
+                            lastScrobbleReq = req;
+                        }
+                        body = R"({"subsonic-response":{"status":"ok"}})";
+                    }
+                    const QByteArray resp =
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                        + QByteArray::number(body.size())
+                        + "\r\nConnection: close\r\n\r\n"
+                        + body;
+                    sock->write(resp);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+
+        SubsonicClient compatClient;
+        compatClient.setCredentials(
+            QStringLiteral("http://127.0.0.1:%1").arg(compatServer.serverPort()),
+            QStringLiteral("u"),
+            QStringLiteral("p"));
+        QVector<PlaylistItem> gotPlaylists;
+        compatClient.getPlaylists([&gotPlaylists](QVector<PlaylistItem> list, const QString& err) {
+            if (err.isEmpty()) {
+                gotPlaylists = std::move(list);
+            }
+        });
+        QTRY_COMPARE(gotPlaylists.size(), 1);
+        QCOMPARE(gotPlaylists[0].id, QStringLiteral("42"));
+        QCOMPARE(gotPlaylists[0].coverArtId, QStringLiteral("99"));
+
+        AlbumItem gotAlbum;
+        QVector<TrackItem> gotTracks;
+        compatClient.getAlbum(QStringLiteral("7"), [&gotAlbum, &gotTracks](AlbumItem alb, QVector<TrackItem> trks, const QString& err) {
+            if (err.isEmpty()) {
+                gotAlbum = std::move(alb);
+                gotTracks = std::move(trks);
+            }
+        });
+        QTRY_COMPARE(gotTracks.size(), 1);
+        QCOMPARE(gotAlbum.id, QStringLiteral("7"));
+        QVERIFY(gotAlbum.starred);
+        QCOMPARE(gotTracks[0].id, QStringLiteral("101"));
+        QCOMPARE(gotTracks[0].artistId, QStringLiteral("11"));
+        QVERIFY(gotTracks[0].starred);
+
+        compatClient.scrobble(QStringLiteral("101"), true);
+        QTRY_VERIFY(!lastScrobbleReq.isEmpty());
+        QVERIFY2(lastScrobbleReq.contains("time="), lastScrobbleReq.constData());
+        QVERIFY2(lastScrobbleReq.contains("submission=true"), lastScrobbleReq.constData());
     }
 
 void SonaCoreTests::subsonicAsyncNoCredsAndMidParseDestroy() {
@@ -187,10 +254,45 @@ void SonaCoreTests::lyricsInterludeAndStructuredEdgeCases() {
             {QStringLiteral("synced"), true},
             {QStringLiteral("line"), QJsonArray{QJsonObject{{QStringLiteral("value"), QStringLiteral("Plain")}}}},
         };
-        (void)LyricsController::parseStructuredLyrics(
+        const QVector<LyricLineItem> downgraded = LyricsController::parseStructuredLyrics(
             QJsonObject{{QStringLiteral("lyricsList"), QJsonObject{{QStringLiteral("structuredLyrics"), QJsonArray{untimedSet}}}}},
             &structSynced);
         QVERIFY(!structSynced);
+        QCOMPARE(downgraded.size(), 1);
+
+        // Multi-track structuredLyrics merges secondary language translation into primary track
+        QJsonObject jaTrack{
+            {QStringLiteral("lang"), QStringLiteral("jpn")},
+            {QStringLiteral("synced"), true},
+            {QStringLiteral("line"), QJsonArray{QJsonObject{{QStringLiteral("start"), 2000}, {QStringLiteral("value"), QStringLiteral("君の名は")}}}},
+        };
+        QJsonObject zhTrack{
+            {QStringLiteral("lang"), QStringLiteral("zho")},
+            {QStringLiteral("synced"), true},
+            {QStringLiteral("line"), QJsonArray{QJsonObject{{QStringLiteral("start"), 2010}, {QStringLiteral("value"), QStringLiteral("你的名字")}}}},
+        };
+        QJsonObject zhOutOfWindow{
+            {QStringLiteral("lang"), QStringLiteral("eng")},
+            {QStringLiteral("synced"), true},
+            {QStringLiteral("line"), QJsonArray{QJsonObject{{QStringLiteral("start"), 2041}, {QStringLiteral("value"), QStringLiteral("Too late")}}}},
+        };
+        const QVector<LyricLineItem> dualTrack = LyricsController::parseStructuredLyrics(
+            QJsonObject{{QStringLiteral("lyricsList"), QJsonObject{{QStringLiteral("structuredLyrics"), QJsonArray{jaTrack, zhTrack, zhOutOfWindow}}}}},
+            &structSynced);
+        QVERIFY(structSynced);
+        QCOMPARE(dualTrack.size(), 1);
+        QCOMPARE(dualTrack[0].text, QStringLiteral("君の名は"));
+        QCOMPARE(dualTrack[0].translation, QStringLiteral("你的名字"));
+
+        // 3-line same-timestamp LRC (Original + Romaji + Translation) merges without zero-duration skip
+        bool triSynced = false;
+        const QVector<LyricLineItem> triLrc = LyricsController::parseLrcText(
+            QStringLiteral("[00:05.00]君の名は\n[00:05.00]Kimi no na wa\n[00:05.00]你的名字\n[00:10.00]Next\n"),
+            &triSynced);
+        QVERIFY(triSynced);
+        QCOMPARE(triLrc.size(), 2);
+        QCOMPARE(triLrc[0].text, QStringLiteral("君の名は"));
+        QCOMPARE(triLrc[0].translation, QStringLiteral("Kimi no na wa\n你的名字"));
 
         // Verify live interludeActive emission for LRC via loopback Subsonic server
         QTcpServer server;
@@ -258,6 +360,71 @@ void SonaCoreTests::coverCancelContractAndShutdownSafety() {
             resp->cancel();
         }
         QTRY_COMPARE(finishedCount, kCount);
+
+        // Verify clearCache() mid-decode does not clobber a post-clear download of the same cover key.
+        QImage sampleImg(8, 8, QImage::Format_RGB32);
+        sampleImg.fill(QColor(0x66, 0x33, 0x99));
+        QByteArray pngBytes;
+        {
+            QBuffer pngBuf(&pngBytes);
+            QVERIFY(pngBuf.open(QIODevice::WriteOnly));
+            QVERIFY(sampleImg.save(&pngBuf, "PNG"));
+        }
+        QTcpServer artServer;
+        QVERIFY(artServer.listen(QHostAddress::LocalHost, 0));
+        int artRequests = 0;
+        connect(&artServer, &QTcpServer::newConnection, &artServer, [&artServer, &artRequests, pngBytes]() {
+            while (QTcpSocket* sock = artServer.nextPendingConnection()) {
+                connect(sock, &QTcpSocket::readyRead, sock, [sock, &artRequests, pngBytes]() {
+                    sock->readAll();
+                    ++artRequests;
+                    const QByteArray resp =
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: "
+                        + QByteArray::number(pngBytes.size())
+                        + "\r\nConnection: close\r\n\r\n"
+                        + pngBytes;
+                    sock->write(resp);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+        client.setCredentials(
+            QStringLiteral("http://127.0.0.1:%1").arg(artServer.serverPort()),
+            QStringLiteral("u"),
+            QStringLiteral("p"));
+
+        QImage firstResult;
+        QString firstErr;
+        bool firstDone = false;
+        provider->fetchCoverAsync(
+            QStringLiteral("epoch-cov"),
+            128,
+            &client,
+            [&firstResult, &firstErr, &firstDone](const QImage& img, const QString& err) {
+                firstResult = img;
+                firstErr = err;
+                firstDone = true;
+            });
+        QTRY_VERIFY(artRequests >= 1);
+        provider->clearCache();
+
+        QImage secondResult;
+        QString secondErr;
+        bool secondDone = false;
+        provider->fetchCoverAsync(
+            QStringLiteral("epoch-cov"),
+            128,
+            &client,
+            [&secondResult, &secondErr, &secondDone](const QImage& img, const QString& err) {
+                secondResult = img;
+                secondErr = err;
+                secondDone = true;
+            });
+        QTRY_VERIFY(firstDone);
+        QTRY_VERIFY(secondDone);
+        QVERIFY2(secondErr.isEmpty(), qPrintable(secondErr));
+        QVERIFY(!secondResult.isNull());
 
         // Queue fresh requests and destroy provider immediately to exercise teardown ordering.
         for (int i = 0; i < 16; ++i) {

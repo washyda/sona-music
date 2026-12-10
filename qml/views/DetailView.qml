@@ -136,7 +136,11 @@ ListView {
                 Item { width: 1; height: 4 }
 
                 Row {
-                    readonly property bool canPlay: !libraryController.detailLoading && libraryController.detailTracks.count > 0
+                    readonly property bool hasTopTracks: libraryController.detailTracks.count > 0
+                    readonly property bool canPlayFallbackAlbum: !hasTopTracks
+                        && libraryController.detailKind === "artist"
+                        && libraryController.detailAlbums.count > 0
+                    readonly property bool canPlay: !libraryController.detailLoading && (hasTopTracks || canPlayFallbackAlbum)
                     readonly property bool canStar: !libraryController.detailLoading && libraryController.detailError.length === 0 && libraryController.detailId.length > 0
                     spacing: 12
 
@@ -162,7 +166,12 @@ ListView {
                             hoverEnabled: true
                             enabled: parent.parent.canPlay
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: playerController.playFromModel(libraryController.detailTracks, 0)
+                            onClicked: {
+                                if (parent.parent.hasTopTracks)
+                                    playerController.playFromModel(libraryController.detailTracks, 0)
+                                else if (parent.parent.canPlayFallbackAlbum)
+                                    playerController.playAlbum(libraryController.detailAlbums.albumIdAt(0))
+                            }
                         }
                     }
 
@@ -190,7 +199,14 @@ ListView {
                             hoverEnabled: true
                             enabled: parent.parent.canPlay
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: playerController.playShuffledFromModel(libraryController.detailTracks)
+                            onClicked: {
+                                if (parent.parent.hasTopTracks) {
+                                    playerController.playShuffledFromModel(libraryController.detailTracks)
+                                } else if (parent.parent.canPlayFallbackAlbum) {
+                                    const pick = Math.floor(Math.random() * libraryController.detailAlbums.count)
+                                    playerController.playAlbum(libraryController.detailAlbums.albumIdAt(pick))
+                                }
+                            }
                         }
                     }
 
@@ -381,6 +397,7 @@ ListView {
                 height: artistAlbumGrid.cellHeight
 
                 AlbumCard {
+                    anchors.horizontalCenter: parent.horizontalCenter
                     cardWidth: 174
                     albumId: dAlbItem.albumId
                     title: dAlbItem.name

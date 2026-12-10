@@ -153,6 +153,7 @@ void LibraryController::clearSessionState(bool clearClientCredentials) {
     m_libraryAlbumsLoaded = false;
     m_artistsLoaded = false;
     m_artistsLoading = false;
+    m_artistsError.clear();
     m_songsLoaded = false;
     m_genresLoaded = false;
     m_genresLoading = false;
@@ -161,6 +162,7 @@ void LibraryController::clearSessionState(bool clearClientCredentials) {
     m_starredLoading = false;
     m_playlistsLoaded = false;
     m_playlistsLoading = false;
+    m_playlistsError.clear();
     m_albumOffset = 0;
     m_loadingMoreAlbums = false;
     m_hasMoreAlbums = true;
@@ -189,7 +191,9 @@ void LibraryController::clearSessionState(bool clearClientCredentials) {
     emit serverInfoChanged();
     emit connectionChanged();
     emit albumBrowseChanged();
+    emit artistsStateChanged();
     emit songsBrowseChanged();
+    emit playlistsStateChanged();
     emit genresStateChanged();
     emit detailChanged();
     emit searchChanged();
@@ -257,6 +261,8 @@ void LibraryController::ensureArtistsLoaded() {
         return;
     }
     m_artistsLoading = true;
+    m_artistsError.clear();
+    emit artistsStateChanged();
     const quint64 gen = m_sessionGeneration;
     QPointer<LibraryController> self(this);
     m_client->getArtists([self, gen](QVector<ArtistItem> items, const QString& err) {
@@ -264,11 +270,14 @@ void LibraryController::ensureArtistsLoaded() {
             return;
         }
         self->m_artistsLoading = false;
-        if (!err.isEmpty()) {
-            return;
+        if (err.isEmpty()) {
+            self->m_artistsLoaded = true;
+            self->m_artistsError.clear();
+            self->m_artists.setItems(std::move(items));
+        } else {
+            self->m_artistsError = err;
         }
-        self->m_artistsLoaded = true;
-        self->m_artists.setItems(std::move(items));
+        emit self->artistsStateChanged();
     });
 }
 
@@ -382,6 +391,8 @@ void LibraryController::ensurePlaylistsLoaded() {
         return;
     }
     m_playlistsLoading = true;
+    m_playlistsError.clear();
+    emit playlistsStateChanged();
     const quint64 gen = m_sessionGeneration;
     QPointer<LibraryController> self(this);
     m_client->getPlaylists([self, gen](QVector<PlaylistItem> list, const QString& err) {
@@ -389,11 +400,14 @@ void LibraryController::ensurePlaylistsLoaded() {
             return;
         }
         self->m_playlistsLoading = false;
-        if (!err.isEmpty()) {
-            return;
+        if (err.isEmpty()) {
+            self->m_playlistsLoaded = true;
+            self->m_playlistsError.clear();
+            self->m_playlists.setItems(std::move(list));
+        } else {
+            self->m_playlistsError = err;
         }
-        self->m_playlistsLoaded = true;
-        self->m_playlists.setItems(std::move(list));
+        emit self->playlistsStateChanged();
     });
 }
 

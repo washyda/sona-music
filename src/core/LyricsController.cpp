@@ -3,6 +3,7 @@
 
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <QStringView>
 
 #include <algorithm>
 #include <cmath>
@@ -75,6 +76,23 @@ QString sanitizeWordCueText(const QString& raw) {
         out.append(ch);
     }
     return out;
+}
+
+void appendTranslationLine(QString& target, const QString& primaryText, const QString& candidate) {
+    if (candidate.isEmpty() || candidate == primaryText) {
+        return;
+    }
+    if (target.isEmpty()) {
+        target = candidate;
+        return;
+    }
+    const auto existing = QStringView{target}.split(QLatin1Char('\n'));
+    for (const QStringView part : existing) {
+        if (part == candidate) {
+            return;
+        }
+    }
+    target += QLatin1Char('\n') + candidate;
 }
 
 bool isBlankWordText(const QString& s) {
@@ -469,122 +487,134 @@ void LyricsController::updatePosition(qint64 positionMs) {
 }
 
 QVector<LyricLineItem> LyricsController::parseStructuredLyrics(const QJsonObject& payload, bool* outSynced) {
+    if (outSynced) {
+        *outSynced = false;
+    }
     const QJsonArray sets = payload.value(QStringLiteral("lyricsList")).toObject().value(QStringLiteral("structuredLyrics")).toArray();
     if (sets.isEmpty()) {
-        *outSynced = false;
         return {};
     }
 
-    const QJsonObject* best = nullptr;
-    QJsonObject syncedFallback;
-    QJsonObject plainFallback;
-    QVector<QJsonObject> setObjects;
-    setObjects.reserve(sets.size());
-    for (const QJsonValue& val : sets) {
-        const QJsonObject obj = val.toObject();
-        setObjects.append(obj);
-        if (obj.value(QStringLiteral("synced")).toBool(false) && syncedFallback.isEmpty()) {
-            syncedFallback = obj;
-        } else if (plainFallback.isEmpty()) {
-            plainFallback = obj;
-        }
-    }
-    best = !syncedFallback.isEmpty() ? &syncedFallback : (!plainFallback.isEmpty() ? &plainFallback : &setObjects.first());
+    auto parseSingleSet = [](const QJsonObject& setObj, bool* setIsSynced) -> QVector<LyricLineItem> {
+        const bool declaredSynced = setObj.value(QStringLiteral("synced")).toBool(false);
+        const qint64 offsetMs = setObj.value(QStringLiteral("offset")).toInteger(0);
 
-    const bool isSynced = best->value(QStringLiteral("synced")).toBool(false);
-    const qint64 offsetMs = best->value(QStringLiteral("offset")).toInteger(0);
-    *outSynced = isSynced;
+        auto readTimestampMs = [offsetMs](const QJsonObject& obj, const QString& key) -> qint64 {
+            const QJsonValue val = obj.value(key);
+            if (!val.isDouble()) {
+                return -1;
+            }
+            const double rawDouble = val.toDouble(-1.0);
+            if (!std::isfinite(rawDouble) || rawDouble < 0.0) {
+                return -1;
+            }
+            const qint64 raw = static_cast<qint64>(std::llround(rawDouble));
+            return std::max<qint64>(0, raw + offsetMs);
+        };
 
-    auto readTimestampMs = [offsetMs](const QJsonObject& obj, const QString& key) -> qint64 {
-        const QJsonValue val = obj.value(key);
-        if (!val.isDouble()) {
-            return -1;
-        }
-        const double rawDouble = val.toDouble(-1.0);
-        if (!std::isfinite(rawDouble) || rawDouble < 0.0) {
-            return -1;
-        }
-        const qint64 raw = static_cast<qint64>(std::llround(rawDouble));
-        return std::max<qint64>(0, raw + offsetMs);
-    };
+        QVector<LyricLineItem> lines;
+        const QJsonArray cueLines = setObj.value(QStringLiteral("cueLine")).toArray();
+        if (!cueLines.isEmpty()) {
+            for (const QJsonValue& val : cueLines) {
+                const QJsonObject cue = val.toObject();
+                const qint64 lineStartMs = readTimestampMs(cue, QStringLiteral("start"));
+                const qint64 lineEndMs = readTimestampMs(cue, QStringLiteral("end"));
 
-    QVector<LyricLineItem> lines;
-    const QJsonArray cueLines = best->value(QStringLiteral("cueLine")).toArray();
-    if (!cueLines.isEmpty()) {
-        for (const QJsonValue& val : cueLines) {
-            const QJsonObject cue = val.toObject();
-            const qint64 lineStartMs = readTimestampMs(cue, QStringLiteral("start"));
-            const qint64 lineEndMs = readTimestampMs(cue, QStringLiteral("end"));
+                QVector<LyricWordItem> words;
+                const QJsonArray rawCues = cue.value(QStringLiteral("cues")).toArray();
+                for (const QJsonValue& wordVal : rawCues) {
+                    const QJsonObject wObj = wordVal.toObject();
+                    const QString wText = sanitizeWordCueText(wObj.value(QStringLiteral("value")).toString());
+                    if (isBlankWordText(wText)) {
+                        continue;
+                    }
+                    LyricWordItem w;
+                    w.startMs = readTimestampMs(wObj, QStringLiteral("start"));
+                    w.endMs = readTimestampMs(wObj, QStringLiteral("end"));
+                    w.text = wText;
+                    if (w.startMs >= 0) {
+                        words.append(std::move(w));
+                    }
+                }
 
-            QVector<LyricWordItem> words;
-            const QJsonArray rawCues = cue.value(QStringLiteral("cues")).toArray();
-            for (const QJsonValue& wordVal : rawCues) {
-                const QJsonObject wObj = wordVal.toObject();
-                const QString wText = sanitizeWordCueText(wObj.value(QStringLiteral("value")).toString());
-                if (isBlankWordText(wText)) {
+                QString text;
+                const QString rawValue = cue.value(QStringLiteral("value")).toString();
+                if (words.size() < 2) {
+                    words.clear();
+                    text = parseInlineWordCues(rawValue, lineStartMs, &words);
+                } else {
+                    const QString rawLineClean = sanitizeWordCueText(rawValue);
+                    if (!rawLineClean.isEmpty()) {
+                        int cursor = 0;
+                        for (int i = 0; i < words.size(); ++i) {
+                            const int pos = rawLineClean.indexOf(words[i].text, cursor);
+                            if (pos < 0) {
+                                break;
+                            }
+                            const int after = pos + words[i].text.size();
+                            if (i + 1 < words.size()) {
+                                int spaceEnd = after;
+                                while (spaceEnd < rawLineClean.size() && rawLineClean.at(spaceEnd) == QLatin1Char(' ')) {
+                                    ++spaceEnd;
+                                }
+                                if (spaceEnd > after
+                                    && !words[i].text.endsWith(QLatin1Char(' '))
+                                    && !words[i + 1].text.startsWith(QLatin1Char(' '))) {
+                                    words[i].text.append(QLatin1Char(' '));
+                                }
+                                cursor = spaceEnd;
+                            }
+                        }
+                    }
+                    text = parseInlineWordCues(rawValue, lineStartMs, nullptr);
+                    if (text.isEmpty()) {
+                        for (const auto& w : std::as_const(words)) {
+                            text += w.text;
+                        }
+                        text = sanitizeLyricText(text);
+                    }
+                }
+                if (text.isEmpty()) {
                     continue;
                 }
-                LyricWordItem w;
-                w.startMs = readTimestampMs(wObj, QStringLiteral("start"));
-                w.endMs = readTimestampMs(wObj, QStringLiteral("end"));
-                w.text = wText;
-                if (w.startMs >= 0) {
-                    words.append(std::move(w));
-                }
-            }
 
-            QString text;
-            const QString rawValue = cue.value(QStringLiteral("value")).toString();
-            if (words.size() < 2) {
-                words.clear();
-                text = parseInlineWordCues(rawValue, lineStartMs, &words);
-            } else {
-                text = parseInlineWordCues(rawValue, lineStartMs, nullptr);
+                LyricLineItem item;
+                item.text = text;
+                item.startMs = lineStartMs;
+                item.endMs = lineEndMs;
+                item.hasExplicitEnd = (lineEndMs >= 0);
+                item.words = std::move(words);
+                item.hasWordTiming = item.words.size() >= 2;
+                lines.append(std::move(item));
+            }
+        } else {
+            const QJsonArray rawLines = setObj.value(QStringLiteral("line")).toArray();
+            for (const QJsonValue& val : rawLines) {
+                const QJsonObject lineObj = val.toObject();
+                const qint64 startMs = readTimestampMs(lineObj, QStringLiteral("start"));
+                QVector<LyricWordItem> words;
+                const QString text = parseInlineWordCues(lineObj.value(QStringLiteral("value")).toString(), startMs, &words);
                 if (text.isEmpty()) {
-                    for (const auto& w : std::as_const(words)) {
-                        text += w.text;
-                    }
-                    text = sanitizeLyricText(text);
+                    continue;
                 }
+                LyricLineItem item;
+                item.startMs = startMs;
+                item.text = text;
+                item.words = std::move(words);
+                item.hasWordTiming = item.words.size() >= 2;
+                lines.append(std::move(item));
             }
-            if (text.isEmpty()) {
-                continue;
-            }
-
-            LyricLineItem item;
-            item.text = text;
-            item.startMs = lineStartMs;
-            item.endMs = lineEndMs;
-            item.hasExplicitEnd = (lineEndMs >= 0);
-            item.words = std::move(words);
-            item.hasWordTiming = item.words.size() >= 2;
-            lines.append(std::move(item));
         }
-    } else {
-        const QJsonArray rawLines = best->value(QStringLiteral("line")).toArray();
-        for (const QJsonValue& val : rawLines) {
-            const QJsonObject lineObj = val.toObject();
-            const qint64 startMs = readTimestampMs(lineObj, QStringLiteral("start"));
-            QVector<LyricWordItem> words;
-            const QString text = parseInlineWordCues(lineObj.value(QStringLiteral("value")).toString(), startMs, &words);
-            if (text.isEmpty()) {
-                continue;
-            }
-            LyricLineItem item;
-            item.startMs = startMs;
-            item.text = text;
-            item.words = std::move(words);
-            item.hasWordTiming = item.words.size() >= 2;
-            lines.append(std::move(item));
-        }
-    }
 
-    if (isSynced) {
+        if (!declaredSynced) {
+            *setIsSynced = false;
+            return lines;
+        }
         const bool anyTimed = std::any_of(lines.cbegin(), lines.cend(), [](const LyricLineItem& l) {
             return l.startMs >= 0;
         });
         if (!anyTimed) {
-            *outSynced = false;
+            *setIsSynced = false;
             return lines;
         }
         lines.erase(
@@ -598,16 +628,76 @@ QVector<LyricLineItem> LyricsController::parseStructuredLyrics(const QJsonObject
         for (auto& line : lines) {
             if (!merged.isEmpty() && line.startMs >= 0 && merged.last().startMs >= 0
                 && std::abs(merged.last().startMs - line.startMs) <= 20
-                && merged.last().translation.isEmpty() && !line.hasWordTiming) {
-                merged.last().translation = std::move(line.text);
+                && !line.hasWordTiming) {
+                appendTranslationLine(merged.last().translation, merged.last().text, line.text);
             } else {
                 merged.append(std::move(line));
             }
         }
-        lines = std::move(merged);
-        computeEndTimes(lines);
+        *setIsSynced = !merged.isEmpty();
+        return merged;
+    };
+
+    QVector<QVector<LyricLineItem>> syncedSets;
+    QVector<LyricLineItem> plainFallbackLines;
+    for (const QJsonValue& val : sets) {
+        bool setSynced = false;
+        QVector<LyricLineItem> parsed = parseSingleSet(val.toObject(), &setSynced);
+        if (parsed.isEmpty()) {
+            continue;
+        }
+        if (setSynced) {
+            syncedSets.append(std::move(parsed));
+        } else if (plainFallbackLines.isEmpty()) {
+            plainFallbackLines = std::move(parsed);
+        }
     }
-    return lines;
+
+    if (!syncedSets.isEmpty()) {
+        QVector<LyricLineItem> primary = std::move(syncedSets.first());
+        for (int s = 1; s < syncedSets.size(); ++s) {
+            for (const LyricLineItem& secLine : std::as_const(syncedSets[s])) {
+                if (secLine.startMs < 0 || secLine.text.isEmpty()) {
+                    continue;
+                }
+                auto it = std::lower_bound(
+                    primary.begin(),
+                    primary.end(),
+                    secLine.startMs,
+                    [](const LyricLineItem& item, qint64 ms) { return item.startMs < ms; });
+                int bestIdx = -1;
+                qint64 bestDiff = 41;
+                if (it != primary.end()) {
+                    const qint64 d = std::abs(it->startMs - secLine.startMs);
+                    if (d < bestDiff) {
+                        bestDiff = d;
+                        bestIdx = static_cast<int>(std::distance(primary.begin(), it));
+                    }
+                }
+                if (it != primary.begin()) {
+                    const auto prevIt = std::prev(it);
+                    const qint64 d = std::abs(prevIt->startMs - secLine.startMs);
+                    if (d < 41 && d <= bestDiff) {
+                        bestDiff = d;
+                        bestIdx = static_cast<int>(std::distance(primary.begin(), prevIt));
+                    }
+                }
+                if (bestIdx >= 0) {
+                    appendTranslationLine(primary[bestIdx].translation, primary[bestIdx].text, secLine.text);
+                }
+            }
+        }
+        computeEndTimes(primary);
+        if (outSynced) {
+            *outSynced = true;
+        }
+        return primary;
+    }
+
+    if (outSynced) {
+        *outSynced = false;
+    }
+    return plainFallbackLines;
 }
 
 QVector<LyricLineItem> LyricsController::parseLrcText(const QString& lrcText, bool* outSynced) {
@@ -674,18 +764,22 @@ QVector<LyricLineItem> LyricsController::parseLrcText(const QString& lrcText, bo
         QVector<LyricLineItem> merged;
         merged.reserve(timed.size());
         for (const auto& line : timed) {
-            if (!merged.isEmpty() && merged.last().startMs == line.startMs && merged.last().translation.isEmpty()) {
-                merged.last().translation = line.text;
+            if (!merged.isEmpty() && merged.last().startMs == line.startMs && !line.hasWordTiming) {
+                appendTranslationLine(merged.last().translation, merged.last().text, line.text);
             } else {
                 merged.append(line);
             }
         }
         computeEndTimes(merged);
-        *outSynced = true;
+        if (outSynced) {
+            *outSynced = true;
+        }
         return merged;
     }
 
-    *outSynced = false;
+    if (outSynced) {
+        *outSynced = false;
+    }
     return plain;
 }
 

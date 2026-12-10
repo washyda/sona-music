@@ -1,6 +1,7 @@
 #include "SubsonicClient.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMetaObject>
@@ -13,8 +14,10 @@
 #include <QUrlQuery>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <cmath>
+
 #ifndef SONA_APP_VERSION
-#define SONA_APP_VERSION "0.2.9"
+#define SONA_APP_VERSION "0.2.10"
 #endif
 
 namespace {
@@ -30,6 +33,36 @@ QString stripTrailingSlashes(QString url) {
         url.chop(1);
     }
     return url;
+}
+
+QString jsonIdToString(const QJsonValue& val) {
+    if (val.isString()) {
+        return val.toString();
+    }
+    if (val.isDouble()) {
+        const double d = val.toDouble();
+        if (std::isfinite(d) && std::floor(d) == d) {
+            const qint64 n = val.toInteger(-1);
+            if (n >= 0) {
+                return QString::number(n);
+            }
+        }
+    }
+    return {};
+}
+
+bool jsonIsStarred(const QJsonObject& obj) {
+    const QJsonValue val = obj.value(QStringLiteral("starred"));
+    if (val.isString()) {
+        return !val.toString().trimmed().isEmpty();
+    }
+    if (val.isBool()) {
+        return val.toBool();
+    }
+    if (val.isDouble()) {
+        return val.toDouble() > 0.0;
+    }
+    return false;
 }
 
 uint32_t fnv1a32(const QByteArray& bytes) {
@@ -697,6 +730,7 @@ void SubsonicClient::scrobble(const QString& songId, bool submission) {
         QStringLiteral("scrobble"),
         {
             {QStringLiteral("id"), songId},
+            {QStringLiteral("time"), QString::number(QDateTime::currentMSecsSinceEpoch())},
             {QStringLiteral("submission"), submission ? QStringLiteral("true") : QStringLiteral("false")},
         },
         nullptr);
@@ -728,16 +762,16 @@ QString SubsonicClient::cleanEditorialText(const QString& raw) {
 
 TrackItem SubsonicClient::parseTrack(const QJsonObject& obj) {
     TrackItem t;
-    t.id = obj.value(QStringLiteral("id")).toString();
+    t.id = jsonIdToString(obj.value(QStringLiteral("id")));
     t.title = obj.value(QStringLiteral("title")).toString();
     t.artist = obj.value(QStringLiteral("artist")).toString();
     if (t.artist.isEmpty()) {
         t.artist = QStringLiteral("未知艺术家");
     }
-    t.artistId = obj.value(QStringLiteral("artistId")).toString();
+    t.artistId = jsonIdToString(obj.value(QStringLiteral("artistId")));
     t.album = obj.value(QStringLiteral("album")).toString();
-    t.albumId = obj.value(QStringLiteral("albumId")).toString();
-    t.coverArtId = obj.value(QStringLiteral("coverArt")).toString();
+    t.albumId = jsonIdToString(obj.value(QStringLiteral("albumId")));
+    t.coverArtId = jsonIdToString(obj.value(QStringLiteral("coverArt")));
     if (t.coverArtId.isEmpty()) {
         t.coverArtId = t.albumId;
     }
@@ -746,7 +780,7 @@ TrackItem SubsonicClient::parseTrack(const QJsonObject& obj) {
     t.year = obj.value(QStringLiteral("year")).toInt();
     t.bitRate = obj.value(QStringLiteral("bitRate")).toInt();
     t.suffix = obj.value(QStringLiteral("suffix")).toString();
-    t.starred = !obj.value(QStringLiteral("starred")).toString().isEmpty();
+    t.starred = jsonIsStarred(obj);
     t.created = obj.value(QStringLiteral("created")).toString();
     t.monthGroup = MediaFormat::extractMonthGroup(t.created, t.year);
     t.durationText = MediaFormat::formatDuration(t.durationSec);
@@ -757,7 +791,7 @@ TrackItem SubsonicClient::parseTrack(const QJsonObject& obj) {
 
 AlbumItem SubsonicClient::parseAlbum(const QJsonObject& obj) {
     AlbumItem a;
-    a.id = obj.value(QStringLiteral("id")).toString();
+    a.id = jsonIdToString(obj.value(QStringLiteral("id")));
     a.name = obj.value(QStringLiteral("name")).toString();
     if (a.name.isEmpty()) {
         a.name = obj.value(QStringLiteral("title")).toString();
@@ -766,8 +800,8 @@ AlbumItem SubsonicClient::parseAlbum(const QJsonObject& obj) {
     if (a.artist.isEmpty()) {
         a.artist = QStringLiteral("未知艺术家");
     }
-    a.artistId = obj.value(QStringLiteral("artistId")).toString();
-    a.coverArtId = obj.value(QStringLiteral("coverArt")).toString();
+    a.artistId = jsonIdToString(obj.value(QStringLiteral("artistId")));
+    a.coverArtId = jsonIdToString(obj.value(QStringLiteral("coverArt")));
     if (a.coverArtId.isEmpty()) {
         a.coverArtId = a.id;
     }
@@ -776,7 +810,7 @@ AlbumItem SubsonicClient::parseAlbum(const QJsonObject& obj) {
     a.durationSec = obj.value(QStringLiteral("duration")).toInt();
     a.genre = obj.value(QStringLiteral("genre")).toString();
     a.playCount = obj.value(QStringLiteral("playCount")).toInt();
-    a.starred = !obj.value(QStringLiteral("starred")).toString().isEmpty();
+    a.starred = jsonIsStarred(obj);
     a.created = obj.value(QStringLiteral("created")).toString();
 
     const QString spineKey = a.id + QLatin1Char(':') + a.name;
@@ -789,19 +823,19 @@ AlbumItem SubsonicClient::parseAlbum(const QJsonObject& obj) {
 
 ArtistItem SubsonicClient::parseArtist(const QJsonObject& obj) {
     ArtistItem a;
-    a.id = obj.value(QStringLiteral("id")).toString();
+    a.id = jsonIdToString(obj.value(QStringLiteral("id")));
     a.name = obj.value(QStringLiteral("name")).toString();
-    a.coverArtId = obj.value(QStringLiteral("coverArt")).toString();
+    a.coverArtId = jsonIdToString(obj.value(QStringLiteral("coverArt")));
     a.albumCount = obj.value(QStringLiteral("albumCount")).toInt();
-    a.starred = !obj.value(QStringLiteral("starred")).toString().isEmpty();
+    a.starred = jsonIsStarred(obj);
     return a;
 }
 
 PlaylistItem SubsonicClient::parsePlaylist(const QJsonObject& obj) {
     PlaylistItem p;
-    p.id = obj.value(QStringLiteral("id")).toString();
+    p.id = jsonIdToString(obj.value(QStringLiteral("id")));
     p.name = obj.value(QStringLiteral("name")).toString();
-    p.coverArtId = obj.value(QStringLiteral("coverArt")).toString();
+    p.coverArtId = jsonIdToString(obj.value(QStringLiteral("coverArt")));
     p.songCount = obj.value(QStringLiteral("songCount")).toInt();
     p.durationSec = obj.value(QStringLiteral("duration")).toInt();
     p.comment = obj.value(QStringLiteral("comment")).toString();

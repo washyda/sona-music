@@ -47,8 +47,19 @@ PlayerController::PlayerController(
             }
             emit audioChanged();
         });
-        connect(m_settings, &SettingsStore::shuffleChanged, this, &PlayerController::modesChanged);
-        connect(m_settings, &SettingsStore::repeatModeChanged, this, &PlayerController::modesChanged);
+        connect(m_settings, &SettingsStore::shuffleChanged, this, [this]() {
+            rebuildShuffleOrder(m_currentIndex);
+            cancelPrefetchedCovers();
+            m_prefetchedForTrackId.clear();
+            emit modesChanged();
+        });
+        connect(m_settings, &SettingsStore::repeatModeChanged, this, [this]() {
+            cancelPrefetchedCovers();
+            m_prefetchedForTrackId.clear();
+            emit modesChanged();
+        });
+        connect(m_settings, &SettingsStore::audioFormatChanged, this, &PlayerController::applyStreamFormatChange);
+        connect(m_settings, &SettingsStore::maxBitRateChanged, this, &PlayerController::applyStreamFormatChange);
     } else {
         m_audioOutput.setVolume(0.85f);
     }
@@ -57,6 +68,9 @@ PlayerController::PlayerController(
     connect(&m_seekSettleTimer, &QTimer::timeout, this, &PlayerController::handleSeekSettleTimeout);
 
     connect(&m_player, &QMediaPlayer::playbackStateChanged, this, [this]() {
+        if (!playing()) {
+            m_lastListenSamplePosMs = -1;
+        }
         if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
             return;
         }
@@ -72,8 +86,8 @@ PlayerController::PlayerController(
         if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
             return;
         }
-        if (m_awaitingMediaLoad && m_pendingSeekTargetMs < 0 && pos > 1500) {
-            // Drop stale tail positions queued from the prior stream right after track switch.
+        if (m_awaitingMediaLoad && (m_deferredSeekMs > 0 || (m_pendingSeekTargetMs < 0 && pos > 1500))) {
+            // Hold deferred resume target and drop stale tail positions queued from the prior stream.
             return;
         }
         qint64 effectivePos = m_streamOffsetMs + std::max<qint64>(0, pos);
@@ -89,8 +103,17 @@ PlayerController::PlayerController(
             m_lyrics->updatePosition(effectivePos);
         }
         if (playing()) {
-            maybeSubmitScrobble(effectivePos);
+            if (m_lastListenSamplePosMs >= 0) {
+                const qint64 delta = effectivePos - m_lastListenSamplePosMs;
+                if (delta > 0 && delta <= 2500) {
+                    m_listenedMs += delta;
+                }
+            }
+            m_lastListenSamplePosMs = effectivePos;
+            maybeSubmitScrobble();
             maybePrefetchNextTrack(effectivePos);
+        } else {
+            m_lastListenSamplePosMs = -1;
         }
 
         if (m_lastEmittedProgressMs < 0 || std::abs(effectivePos - m_lastEmittedProgressMs) >= 100) {
@@ -175,6 +198,13 @@ QString PlayerController::currentAudioBadge() const {
         return {};
     }
     const auto& track = m_queue.items().at(m_currentIndex);
+    if (m_transcodingStream) {
+        const QString fmt = m_activeFormat.isEmpty() ? QStringLiteral("mp3") : m_activeFormat;
+        const int effectiveBr = m_activeMaxBitRate > 0
+            ? ((track.bitRate > 0) ? std::min(track.bitRate, m_activeMaxBitRate) : m_activeMaxBitRate)
+            : 0;
+        return MediaFormat::formatAudioBadge(fmt, effectiveBr);
+    }
     return MediaFormat::formatAudioBadge(track.suffix, track.bitRate);
 }
 
@@ -247,6 +277,7 @@ void PlayerController::playFromModel(TrackListModel* sourceModel, int startIndex
     QVector<TrackItem> tracks = sourceModel->items();
     const int clampedIndex = std::clamp(startIndex, 0, static_cast<int>(tracks.size()) - 1);
     m_queue.setItems(std::move(tracks));
+    rebuildShuffleOrder(clampedIndex);
     playTrackAtIndex(clampedIndex);
 }
 
@@ -267,6 +298,7 @@ void PlayerController::playShuffledFromModel(TrackListModel* sourceModel) {
         shuffled.append(tracks.at(idx));
     }
     m_queue.setItems(std::move(shuffled));
+    rebuildShuffleOrder(0);
     playTrackAtIndex(0);
 }
 
@@ -289,6 +321,7 @@ void PlayerController::playAlbum(const QString& albumId) {
             return;
         }
         self->m_queue.setItems(std::move(tracks));
+        self->rebuildShuffleOrder(0);
         self->playTrackAtIndex(0);
     });
 }
@@ -312,6 +345,7 @@ void PlayerController::playPlaylist(const QString& playlistId) {
             return;
         }
         self->m_queue.setItems(std::move(tracks));
+        self->rebuildShuffleOrder(0);
         self->playTrackAtIndex(0);
     });
 }
@@ -332,6 +366,7 @@ void PlayerController::playTrackAtIndex(int index) {
     cancelPrefetchedCovers();
     m_seekSettleTimer.stop();
     m_currentIndex = index;
+    syncShuffleCursor(index);
     m_positionMs = 0;
     m_lastEmittedProgressMs = 0;
     m_lastEmittedSecond = 0;
@@ -344,7 +379,13 @@ void PlayerController::playTrackAtIndex(int index) {
     m_endedAtTail = false;
     m_errorText.clear();
     m_scrobbleSubmitted = false;
+    m_listenedMs = 0;
+    m_lastListenSamplePosMs = -1;
+    m_similarSongsForTrackId.clear();
     m_prefetchedForTrackId.clear();
+    m_activeFormat = m_settings ? m_settings->audioFormat() : QStringLiteral("raw");
+    m_activeMaxBitRate = m_settings ? m_settings->maxBitRate() : 0;
+    m_transcodingStream = willServerTranscode(m_queue.items().at(m_currentIndex), m_activeFormat, m_activeMaxBitRate);
 
     emit trackChanged();
     emit progressChanged();
@@ -357,9 +398,13 @@ void PlayerController::startStreamForCurrent() {
         return;
     }
     const TrackItem track = m_queue.items().at(m_currentIndex);
+    const QString prevBadge = currentAudioBadge();
     m_activeFormat = m_settings ? m_settings->audioFormat() : QStringLiteral("raw");
     m_activeMaxBitRate = m_settings ? m_settings->maxBitRate() : 0;
     m_transcodingStream = willServerTranscode(track, m_activeFormat, m_activeMaxBitRate);
+    if (currentAudioBadge() != prevBadge) {
+        emit trackChanged();
+    }
     const qint64 initialPosMs = m_deferredSeekMs > 0 ? m_deferredSeekMs : 0;
     const int initialOffsetSec = (m_transcodingStream && initialPosMs > 0)
         ? static_cast<int>(initialPosMs / 1000)
@@ -402,10 +447,10 @@ void PlayerController::startStreamForCurrent() {
         emit playbackStateChanged();
         return;
     }
+    m_lastListenSamplePosMs = initialPosMs;
     m_player.play();
     emit playbackStateChanged();
 
-    m_client->scrobble(track.id, false);
     if (m_lyrics) {
         m_lyrics->loadForTrack(track.id, track.artist, track.title);
         m_lyrics->updatePosition(initialPosMs);
@@ -414,14 +459,106 @@ void PlayerController::startStreamForCurrent() {
         m_colorExtractor->extractForCover(track.coverArtId);
     }
 
-    const quint64 gen = m_playGeneration;
-    m_similarSongs.clear();
-    QPointer<PlayerController> self(this);
-    m_client->getSimilarSongs2(track.id, 12, [self, gen](QVector<TrackItem> similar, const QString& err) {
-        if (self && gen == self->m_playGeneration && err.isEmpty()) {
-            self->m_similarSongs.setItems(std::move(similar));
+    if (m_similarSongsForTrackId != track.id) {
+        m_similarSongsForTrackId = track.id;
+        m_client->scrobble(track.id, false);
+        const quint64 gen = m_playGeneration;
+        m_similarSongs.clear();
+        QPointer<PlayerController> self(this);
+        m_client->getSimilarSongs2(track.id, 12, [self, gen](QVector<TrackItem> similar, const QString& err) {
+            if (self && gen == self->m_playGeneration && err.isEmpty()) {
+                self->m_similarSongs.setItems(std::move(similar));
+            }
+        });
+    }
+}
+
+void PlayerController::applyStreamFormatChange() {
+    if (!hasTrack() || !m_settings) {
+        return;
+    }
+    const QString nextFmt = m_settings->audioFormat();
+    const int nextBr = m_settings->maxBitRate();
+    if (nextFmt == m_activeFormat && nextBr == m_activeMaxBitRate) {
+        return;
+    }
+    const bool wasPlaying = m_desiredPlaying && (playing() || buffering());
+    const qint64 resumePos = m_positionMs;
+    m_seekSettleTimer.stop();
+    m_pendingSeekTargetMs = -1;
+    m_pendingSeekFromMs = -1;
+    m_mediaDurationMs = 0;
+    if (!wasPlaying || !m_hasActiveStream) {
+        const TrackItem& track = m_queue.items().at(m_currentIndex);
+        m_activeFormat = nextFmt;
+        m_activeMaxBitRate = nextBr;
+        m_transcodingStream = willServerTranscode(track, m_activeFormat, m_activeMaxBitRate);
+        if (m_hasActiveStream) {
+            m_hasActiveStream = false;
+            m_awaitingMediaLoad = false;
+            m_desiredPlaying = false;
+            m_restartingForSeek = true;
+            m_player.stop();
+            m_player.setSource(QUrl());
+            m_restartingForSeek = false;
         }
-    });
+        m_deferredSeekMs = resumePos > 0 ? resumePos : -1;
+        emit trackChanged();
+        emit playbackStateChanged();
+        return;
+    }
+    m_deferredSeekMs = resumePos > 0 ? resumePos : -1;
+    startStreamForCurrent();
+}
+
+void PlayerController::rebuildShuffleOrder(int anchorIndex) {
+    const int n = m_queue.count();
+    if (n <= 0 || !shuffle()) {
+        m_shuffleOrder.clear();
+        m_shuffleCursor = -1;
+        return;
+    }
+    m_shuffleOrder.resize(n);
+    if (anchorIndex >= 0 && anchorIndex < n) {
+        m_shuffleOrder[0] = anchorIndex;
+        int out = 1;
+        for (int i = 0; i < n; ++i) {
+            if (i != anchorIndex) {
+                m_shuffleOrder[out++] = i;
+            }
+        }
+        for (int i = n - 1; i > 1; --i) {
+            const int j = 1 + static_cast<int>(QRandomGenerator::global()->bounded(static_cast<quint32>(i)));
+            std::swap(m_shuffleOrder[i], m_shuffleOrder[j]);
+        }
+        m_shuffleCursor = 0;
+    } else {
+        std::iota(m_shuffleOrder.begin(), m_shuffleOrder.end(), 0);
+        for (int i = n - 1; i > 0; --i) {
+            const int j = static_cast<int>(QRandomGenerator::global()->bounded(static_cast<quint32>(i + 1)));
+            std::swap(m_shuffleOrder[i], m_shuffleOrder[j]);
+        }
+        m_shuffleCursor = -1;
+    }
+}
+
+void PlayerController::syncShuffleCursor(int index) {
+    if (!shuffle()) {
+        m_shuffleOrder.clear();
+        m_shuffleCursor = -1;
+        return;
+    }
+    const int n = m_queue.count();
+    if (m_shuffleOrder.size() != n) {
+        rebuildShuffleOrder(index);
+        return;
+    }
+    const int pos = m_shuffleOrder.indexOf(index);
+    if (pos >= 0) {
+        m_shuffleCursor = pos;
+    } else {
+        rebuildShuffleOrder(index);
+    }
 }
 
 void PlayerController::togglePlayPause() {
@@ -432,11 +569,19 @@ void PlayerController::togglePlayPause() {
         return;
     }
     if (m_endedAtTail || !m_hasActiveStream) {
+        if (!m_endedAtTail && m_deferredSeekMs < 0 && m_positionMs > 0) {
+            m_deferredSeekMs = m_positionMs;
+        }
         const qint64 restartPos = m_deferredSeekMs > 0 ? m_deferredSeekMs : 0;
         m_positionMs = restartPos;
         m_lastEmittedProgressMs = restartPos;
         m_lastEmittedSecond = restartPos / 1000;
-        m_scrobbleSubmitted = false;
+        if (m_endedAtTail) {
+            m_scrobbleSubmitted = false;
+            m_listenedMs = 0;
+            m_lastListenSamplePosMs = -1;
+            m_similarSongsForTrackId.clear();
+        }
         emit progressChanged();
         emit clockTextChanged();
         startStreamForCurrent();
@@ -569,6 +714,7 @@ void PlayerController::seekMs(qint64 ms) {
     }
     const qint64 clamped = std::clamp<qint64>(ms, 0, totalDur);
     const qint64 previousPos = m_positionMs;
+    m_lastListenSamplePosMs = clamped;
     m_errorText.clear();
 
     if (m_transcodingStream && m_client) {
@@ -730,7 +876,12 @@ void PlayerController::resetForDisconnect() {
     m_mediaDurationMs = 0;
     m_errorText.clear();
     m_scrobbleSubmitted = false;
+    m_listenedMs = 0;
+    m_lastListenSamplePosMs = -1;
+    m_similarSongsForTrackId.clear();
     m_prefetchedForTrackId.clear();
+    m_shuffleOrder.clear();
+    m_shuffleCursor = -1;
     if (m_lyrics) {
         m_lyrics->clear();
         m_lyrics->clearCache();
@@ -790,6 +941,8 @@ void PlayerController::handleMediaStatusChanged(QMediaPlayer::MediaStatus status
             m_lastEmittedProgressMs = 0;
             m_lastEmittedSecond = 0;
             m_scrobbleSubmitted = false;
+            m_listenedMs = 0;
+            m_lastListenSamplePosMs = -1;
             if (m_lyrics) {
                 m_lyrics->updatePosition(0);
             }
@@ -800,12 +953,12 @@ void PlayerController::handleMediaStatusChanged(QMediaPlayer::MediaStatus status
     }
 }
 
-void PlayerController::maybeSubmitScrobble(qint64 posMs) {
+void PlayerController::maybeSubmitScrobble() {
     if (m_scrobbleSubmitted || !hasTrack() || !m_client) {
         return;
     }
     const qint64 dur = durationMs();
-    if ((dur >= 30000 && posMs >= dur / 2) || posMs >= 240000) {
+    if ((dur >= 30000 && m_listenedMs >= dur / 2) || m_listenedMs >= 240000) {
         m_scrobbleSubmitted = true;
         m_client->scrobble(currentTrackId(), true);
     }
@@ -813,8 +966,17 @@ void PlayerController::maybeSubmitScrobble(qint64 posMs) {
 
 int PlayerController::peekNextTrackIndex() const {
     const int count = m_queue.count();
-    if (count == 0 || m_currentIndex < 0 || shuffle() || repeatMode() == 2) {
+    if (count == 0 || m_currentIndex < 0 || repeatMode() == 2) {
         return -1;
+    }
+    if (shuffle()) {
+        if (count <= 1 || m_shuffleOrder.size() != count || m_shuffleCursor < 0) {
+            return -1;
+        }
+        if (m_shuffleCursor + 1 < count) {
+            return m_shuffleOrder.at(m_shuffleCursor + 1);
+        }
+        return repeatMode() == 1 ? m_shuffleOrder.at(0) : -1;
     }
     if (m_currentIndex + 1 < count) {
         return m_currentIndex + 1;
@@ -823,7 +985,7 @@ int PlayerController::peekNextTrackIndex() const {
 }
 
 void PlayerController::maybePrefetchNextTrack(qint64 posMs) {
-    if (!hasTrack() || !m_client || shuffle() || repeatMode() == 2) {
+    if (!hasTrack() || !m_client || repeatMode() == 2) {
         return;
     }
     const QString curId = currentTrackId();
@@ -864,6 +1026,12 @@ int PlayerController::nextTrackIndex(bool manualAdvance) const {
         return m_currentIndex;
     }
     if (shuffle() && count > 1) {
+        if (m_shuffleOrder.size() == count && m_shuffleCursor >= 0) {
+            if (m_shuffleCursor + 1 < count) {
+                return m_shuffleOrder.at(m_shuffleCursor + 1);
+            }
+            return (repeatMode() == 1 || manualAdvance) ? m_shuffleOrder.at(0) : -1;
+        }
         int pick = m_currentIndex;
         while (pick == m_currentIndex) {
             pick = QRandomGenerator::global()->bounded(count);
@@ -880,6 +1048,12 @@ int PlayerController::previousTrackIndex() const {
     const int count = m_queue.count();
     if (count == 0) {
         return -1;
+    }
+    if (shuffle() && count > 1 && m_shuffleOrder.size() == count && m_shuffleCursor >= 0) {
+        if (m_shuffleCursor > 0) {
+            return m_shuffleOrder.at(m_shuffleCursor - 1);
+        }
+        return m_shuffleOrder.at(count - 1);
     }
     if (m_currentIndex > 0) {
         return m_currentIndex - 1;

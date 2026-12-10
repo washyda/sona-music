@@ -123,8 +123,11 @@ private:
     void handleMediaStatusChanged(QMediaPlayer::MediaStatus status);
     bool stabilizeSeekPosition(qint64* effectivePos);
     void handleSeekSettleTimeout();
+    void applyStreamFormatChange();
+    void rebuildShuffleOrder(int anchorIndex);
+    void syncShuffleCursor(int index);
     void cancelPrefetchedCovers();
-    void maybeSubmitScrobble(qint64 posMs);
+    void maybeSubmitScrobble();
     void maybePrefetchNextTrack(qint64 posMs);
     int peekNextTrackIndex() const;
     int nextTrackIndex(bool manualAdvance) const;
@@ -158,8 +161,13 @@ private:
     bool m_endedAtTail = false;
     qint64 m_deferredSeekMs = -1;
     bool m_scrobbleSubmitted = false;
+    qint64 m_listenedMs = 0;
+    qint64 m_lastListenSamplePosMs = -1;
+    QString m_similarSongsForTrackId;
     QString m_prefetchedForTrackId;
     QVector<quint64> m_prefetchCoverIds;
+    QVector<int> m_shuffleOrder;
+    int m_shuffleCursor = -1;
 
     bool m_transcodingStream = false;
     QString m_activeFormat;

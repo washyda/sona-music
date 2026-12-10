@@ -671,8 +671,19 @@ void CoverImageProvider::enqueueDownloadBatchOnMainThread(
         return;
     }
 
+    const auto staleActive = m_activeDownloads.constFind(key);
+    const auto staleQueued = m_queuedJobs.constFind(key);
+    if ((staleActive != m_activeDownloads.cend() && staleActive->epoch < epoch)
+        || (staleQueued != m_queuedJobs.cend() && staleQueued->epoch < epoch)) {
+        resetPendingBeforeEpoch(epoch, QStringLiteral("Cache invalidated"));
+        if (epoch != m_cacheEpoch.load(std::memory_order_acquire)) {
+            deliverToSubscribers(live, {}, QStringLiteral("Cache invalidated"));
+            return;
+        }
+    }
+
     auto activeIt = m_activeDownloads.find(key);
-    if (activeIt != m_activeDownloads.end()) {
+    if (activeIt != m_activeDownloads.end() && activeIt->epoch == epoch) {
         for (auto& sub : live) {
             m_requestToKey.insert(sub.id, key);
             activeIt->subscribers.append(std::move(sub));
@@ -681,7 +692,7 @@ void CoverImageProvider::enqueueDownloadBatchOnMainThread(
     }
 
     auto queuedIt = m_queuedJobs.find(key);
-    if (queuedIt != m_queuedJobs.end()) {
+    if (queuedIt != m_queuedJobs.end() && queuedIt->epoch == epoch) {
         for (auto& sub : live) {
             m_requestToKey.insert(sub.id, key);
             queuedIt->subscribers.append(std::move(sub));
@@ -769,10 +780,12 @@ void CoverImageProvider::pumpDownloadQueue() {
             }
         });
 
+        const quint64 downloadToken = m_nextDownloadToken++;
         ActiveDownload active;
         active.reply = reply;
         active.subscribers = std::move(job.subscribers);
         active.epoch = job.epoch;
+        active.token = downloadToken;
         active.decoding = false;
         m_activeDownloads.insert(key, std::move(active));
         ++activeNetworkCount;
@@ -781,14 +794,14 @@ void CoverImageProvider::pumpDownloadQueue() {
         const quint64 epoch = job.epoch;
         auto gate = m_gate;
 
-        connect(reply, &QNetworkReply::finished, this, [gate, this, reply, key, bucket, epoch]() {
+        connect(reply, &QNetworkReply::finished, this, [gate, this, reply, key, bucket, epoch, downloadToken]() {
             reply->deleteLater();
             if (!gate->isAlive()) {
                 return;
             }
 
             auto it = m_activeDownloads.find(key);
-            if (it == m_activeDownloads.end() || it->reply != reply) {
+            if (it == m_activeDownloads.end() || it->token != downloadToken || it->reply != reply) {
                 pumpDownloadQueue();
                 return;
             }
@@ -810,7 +823,7 @@ void CoverImageProvider::pumpDownloadQueue() {
             pumpDownloadQueue();
 
             const QString path = diskPathFor(key);
-            (void)QtConcurrent::run(&m_workerPool, [gate, this, bytes, key, path, bucket, epoch]() {
+            (void)QtConcurrent::run(&m_workerPool, [gate, this, bytes, key, path, bucket, epoch, downloadToken]() {
                 if (!gate->isAlive()) {
                     return;
                 }
@@ -834,15 +847,19 @@ void CoverImageProvider::pumpDownloadQueue() {
                     }
                 }
 
-                gate->postTo(this, [this, key, img]() {
+                gate->postTo(this, [this, key, img, epoch, downloadToken]() {
                     auto it = m_activeDownloads.find(key);
-                    if (it == m_activeDownloads.end()) {
+                    if (it == m_activeDownloads.end() || it->token != downloadToken) {
                         return;
                     }
                     const ActiveDownload done = std::move(it.value());
                     m_activeDownloads.erase(it);
                     for (const auto& sub : done.subscribers) {
                         m_requestToKey.remove(sub.id);
+                    }
+                    if (epoch != m_cacheEpoch.load(std::memory_order_acquire)) {
+                        deliverToSubscribers(done.subscribers, {}, QStringLiteral("Cache invalidated"));
+                        return;
                     }
                     const QString err = img.isNull() ? QStringLiteral("Invalid cover image data") : QString();
                     deliverToSubscribers(done.subscribers, img, err);

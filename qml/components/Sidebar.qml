@@ -283,9 +283,18 @@ Rectangle {
                 Text {
                     visible: playlistList.count === 0
                     anchors.centerIn: parent
-                    text: "暂无 Navidrome 歌单"
-                    color: Theme.textMuted
+                    text: libraryController.playlistsLoading
+                        ? "正在加载歌单..."
+                        : (libraryController.playlistsError.length > 0 ? "歌单加载失败，点击重试" : "暂无 Navidrome 歌单")
+                    color: libraryController.playlistsError.length > 0 ? Theme.dangerColor : Theme.textMuted
                     font.pixelSize: 12
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: playlistList.count === 0 && !libraryController.playlistsLoading && libraryController.playlistsError.length > 0
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: libraryController.ensurePlaylistsLoaded()
                 }
             }
         }

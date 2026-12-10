@@ -5,7 +5,7 @@ Name:           sona-music
 Version:        %{package_version}
 Release:        1%{?dist}
 Summary:        Modern Qt 6 desktop music player for Navidrome and OpenSubsonic
-License:        MIT
+License:        Apache-2.0
 
 Obsoletes:      gpui-apple-music < 1.0
 Provides:       gpui-apple-music = %{version}-%{release}

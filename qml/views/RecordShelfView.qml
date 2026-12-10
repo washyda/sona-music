@@ -675,22 +675,24 @@ Item {
 
                         footer: Item {
                             width: shelfRowsList.width
-                            height: (!root.favoritesMode && libraryController.hasMoreAlbums) ? 68 : 16
+                            height: (!root.favoritesMode && (libraryController.hasMoreAlbums || libraryController.albumsError.length > 0)) ? 68 : 16
 
                             Rectangle {
-                                visible: !root.favoritesMode && libraryController.hasMoreAlbums
+                                visible: !root.favoritesMode && (libraryController.hasMoreAlbums || libraryController.albumsError.length > 0)
                                 anchors.centerIn: parent
-                                width: 170
+                                width: 196
                                 height: 38
                                 radius: 19
                                 color: moreSpineHover.containsMouse ? Theme.accentSoft : Theme.accentBg
                                 border.width: 1
-                                border.color: Theme.accentBorder
+                                border.color: libraryController.albumsError.length > 0 ? Theme.dangerColor : Theme.accentBorder
 
                                 Text {
                                     anchors.centerIn: parent
-                                    text: libraryController.loadingMoreAlbums ? "正在加载..." : "加载更多唱片"
-                                    color: Theme.accent
+                                    text: libraryController.loadingMoreAlbums
+                                        ? "正在加载..."
+                                        : (libraryController.albumsError.length > 0 ? "加载失败，点击重试" : "加载更多唱片")
+                                    color: libraryController.albumsError.length > 0 ? Theme.dangerColor : Theme.accent
                                     font.pixelSize: 13
                                     font.weight: Font.DemiBold
                                 }
@@ -764,22 +766,24 @@ Item {
 
                 footer: Item {
                     width: albumGrid.width
-                    height: (!root.favoritesMode && libraryController.hasMoreAlbums) ? 68 : 20
+                    height: (!root.favoritesMode && (libraryController.hasMoreAlbums || libraryController.albumsError.length > 0)) ? 68 : 20
 
                     Rectangle {
-                        visible: !root.favoritesMode && libraryController.hasMoreAlbums
+                        visible: !root.favoritesMode && (libraryController.hasMoreAlbums || libraryController.albumsError.length > 0)
                         anchors.centerIn: parent
-                        width: 170
+                        width: 196
                         height: 38
                         radius: 19
                         color: moreGridHover.containsMouse ? Theme.accentSoft : Theme.accentBg
                         border.width: 1
-                        border.color: Theme.accentBorder
+                        border.color: libraryController.albumsError.length > 0 ? Theme.dangerColor : Theme.accentBorder
 
                         Text {
                             anchors.centerIn: parent
-                            text: libraryController.loadingMoreAlbums ? "正在加载..." : "加载更多专辑"
-                            color: Theme.accent
+                            text: libraryController.loadingMoreAlbums
+                                ? "正在加载..."
+                                : (libraryController.albumsError.length > 0 ? "加载失败，点击重试" : "加载更多专辑")
+                            color: libraryController.albumsError.length > 0 ? Theme.dangerColor : Theme.accent
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
                         }
@@ -988,6 +992,49 @@ Item {
                         onClicked: root.openArtistRequested(artistCell.artistId)
                     }
                 }
+
+                footer: Item {
+                    width: artistGrid.width
+                    height: artistGrid.count === 0 ? 84 : 16
+
+                    Rectangle {
+                        visible: !root.favoritesMode && artistGrid.count === 0 && libraryController.artistsError.length > 0
+                        anchors.centerIn: parent
+                        width: 196
+                        height: 38
+                        radius: 19
+                        color: retryArtistsHover.containsMouse ? Theme.accentSoft : Theme.accentBg
+                        border.width: 1
+                        border.color: Theme.dangerColor
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "艺术家加载失败，点击重试"
+                            color: Theme.dangerColor
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
+
+                        MouseArea {
+                            id: retryArtistsHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !libraryController.artistsLoading
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: libraryController.ensureArtistsLoaded()
+                        }
+                    }
+
+                    Text {
+                        visible: artistGrid.count === 0 && (root.favoritesMode || libraryController.artistsError.length === 0)
+                        anchors.centerIn: parent
+                        text: (!root.favoritesMode && libraryController.artistsLoading)
+                            ? "正在加载艺术家..."
+                            : (root.favoritesMode ? "暂无收藏的艺术家" : "曲库暂无艺术家")
+                        color: Theme.textSecondary
+                        font.pixelSize: 13
+                    }
+                }
             }
         }
 
@@ -1038,6 +1085,47 @@ Item {
 
                         onClicked: root.openPlaylistRequested(plGridItem.playlistId)
                         onPlayClicked: playerController.playPlaylist(plGridItem.playlistId)
+                    }
+                }
+
+                footer: Item {
+                    width: playlistGrid.width
+                    height: playlistGrid.count === 0 ? 84 : 16
+
+                    Rectangle {
+                        visible: playlistGrid.count === 0 && libraryController.playlistsError.length > 0
+                        anchors.centerIn: parent
+                        width: 196
+                        height: 38
+                        radius: 19
+                        color: retryPlaylistsHover.containsMouse ? Theme.accentSoft : Theme.accentBg
+                        border.width: 1
+                        border.color: Theme.dangerColor
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "歌单加载失败，点击重试"
+                            color: Theme.dangerColor
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
+
+                        MouseArea {
+                            id: retryPlaylistsHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !libraryController.playlistsLoading
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: libraryController.ensurePlaylistsLoaded()
+                        }
+                    }
+
+                    Text {
+                        visible: playlistGrid.count === 0 && libraryController.playlistsError.length === 0
+                        anchors.centerIn: parent
+                        text: libraryController.playlistsLoading ? "正在加载歌单..." : "暂无 Navidrome 歌单"
+                        color: Theme.textSecondary
+                        font.pixelSize: 13
                     }
                 }
             }

@@ -40,11 +40,15 @@ class LibraryController : public QObject {
     Q_PROPERTY(QString albumsError READ albumsError NOTIFY albumBrowseChanged)
 
     Q_PROPERTY(ArtistListModel* artists READ artists CONSTANT)
+    Q_PROPERTY(bool artistsLoading READ artistsLoading NOTIFY artistsStateChanged)
+    Q_PROPERTY(QString artistsError READ artistsError NOTIFY artistsStateChanged)
     Q_PROPERTY(TrackListModel* allSongs READ allSongs CONSTANT)
     Q_PROPERTY(bool loadingMoreSongs READ loadingMoreSongs NOTIFY songsBrowseChanged)
     Q_PROPERTY(bool hasMoreSongs READ hasMoreSongs NOTIFY songsBrowseChanged)
     Q_PROPERTY(QString songsError READ songsError NOTIFY songsBrowseChanged)
     Q_PROPERTY(PlaylistListModel* playlists READ playlists CONSTANT)
+    Q_PROPERTY(bool playlistsLoading READ playlistsLoading NOTIFY playlistsStateChanged)
+    Q_PROPERTY(QString playlistsError READ playlistsError NOTIFY playlistsStateChanged)
     Q_PROPERTY(GenreListModel* genres READ genres CONSTANT)
     Q_PROPERTY(bool genresLoading READ genresLoading NOTIFY genresStateChanged)
     Q_PROPERTY(QString genresError READ genresError NOTIFY genresStateChanged)
@@ -95,11 +99,15 @@ public:
     QString albumsError() const { return m_albumsError; }
 
     ArtistListModel* artists() { return &m_artists; }
+    bool artistsLoading() const { return m_artistsLoading; }
+    QString artistsError() const { return m_artistsError; }
     TrackListModel* allSongs() { return &m_allSongs; }
     bool loadingMoreSongs() const { return m_loadingMoreSongs; }
     bool hasMoreSongs() const { return m_hasMoreSongs; }
     QString songsError() const { return m_songsError; }
     PlaylistListModel* playlists() { return &m_playlists; }
+    bool playlistsLoading() const { return m_playlistsLoading; }
+    QString playlistsError() const { return m_playlistsError; }
     GenreListModel* genres() { return &m_genres; }
     bool genresLoading() const { return m_genresLoading; }
     QString genresError() const { return m_genresError; }
@@ -159,7 +167,9 @@ signals:
     void connectionChanged();
     void serverInfoChanged();
     void albumBrowseChanged();
+    void artistsStateChanged();
     void songsBrowseChanged();
+    void playlistsStateChanged();
     void genresStateChanged();
     void detailChanged();
     void searchChanged();
@@ -240,6 +250,7 @@ private:
     bool m_libraryAlbumsLoaded = false;
     bool m_artistsLoaded = false;
     bool m_artistsLoading = false;
+    QString m_artistsError;
     bool m_songsLoaded = false;
     bool m_genresLoaded = false;
     bool m_genresLoading = false;
@@ -248,6 +259,7 @@ private:
     bool m_starredLoading = false;
     bool m_playlistsLoaded = false;
     bool m_playlistsLoading = false;
+    QString m_playlistsError;
 
     QString m_detailKind;
     QString m_detailId;

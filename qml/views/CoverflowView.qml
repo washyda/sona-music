@@ -110,6 +110,17 @@ Item {
         dragMargin: width
         focus: root.isActiveView
 
+        onCurrentIndexChanged: {
+            if (root.sourceMode === 0
+                && count > 0
+                && currentIndex >= count - 8
+                && libraryController.hasMoreAlbums
+                && !libraryController.loadingMoreAlbums
+                && libraryController.albumsError.length === 0) {
+                libraryController.loadMoreAlbums()
+            }
+        }
+
         Keys.onLeftPressed: if (count > 1) decrementCurrentIndex()
         Keys.onRightPressed: if (count > 1) incrementCurrentIndex()
         Keys.onReturnPressed: playCurrentCover()
@@ -162,6 +173,7 @@ Item {
         }
 
         delegate: Item {
+            id: coverDelegate
             required property int index
             required property string name
             required property string coverArtId
@@ -212,14 +224,38 @@ Item {
                     clip: true
 
                     ShaderEffectSource {
+                        id: reflectionSource
                         width: 266
                         height: 46
-                        live: true
+                        live: reflectionRefreshTimer.running
                         hideSource: false
                         sourceItem: mainCover
                         sourceRect: Qt.rect(0, mainCover.height - 46, mainCover.width, 46)
                         opacity: isCenter ? 0.24 : 0.10
                         transform: Scale { yScale: -1; origin.y: 23 }
+
+                        Timer {
+                            id: reflectionRefreshTimer
+                            interval: 220
+                            running: true
+                            repeat: false
+                            onTriggered: reflectionSource.scheduleUpdate()
+                        }
+
+                        Connections {
+                            target: mainCover
+                            function onStatusChanged() { reflectionRefreshTimer.restart() }
+                            function onSourceChanged() { reflectionRefreshTimer.restart() }
+                        }
+                        Connections {
+                            target: coverDelegate
+                            function onIsCenterChanged() { reflectionRefreshTimer.restart() }
+                        }
+                        Connections {
+                            target: Theme
+                            function onIsDarkChanged() { reflectionRefreshTimer.restart() }
+                            function onAccentChanged() { reflectionRefreshTimer.restart() }
+                        }
                     }
 
                     Rectangle {

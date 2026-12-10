@@ -50,7 +50,7 @@ ApplicationWindow {
         function onConnectionChanged() {
             if (!libraryController.connected && !libraryController.connecting) {
                 win.navIndex = 0
-                win.navHistory = [{ route: "home", kind: "", id: "" }]
+                win.navHistory = [{ route: "home", kind: "", id: "", genre: "", tab: 0 }]
                 win.nowPlayingOpen = false
                 win.nowPlayingInitialTab = 0
                 win.recordShelfTab = 0
@@ -58,11 +58,27 @@ ApplicationWindow {
                 topBar.clearSearchInput()
             }
         }
+        function onAlbumBrowseChanged() {
+            if (win.currentRoute === "recordshelf" && win.navIndex >= 0 && win.navIndex < win.navHistory.length) {
+                const cur = win.navHistory[win.navIndex]
+                if (cur && (cur.genre || "") !== libraryController.activeGenre) {
+                    let copy = win.navHistory.slice()
+                    copy[win.navIndex] = {
+                        route: cur.route,
+                        kind: cur.kind,
+                        id: cur.id,
+                        genre: libraryController.activeGenre,
+                        tab: win.recordShelfTab
+                    }
+                    win.navHistory = copy
+                }
+            }
+        }
     }
 
-    // Navigation history stack of { route: string, kind: string, id: string }
+    // Navigation history stack of { route: string, kind: string, id: string, genre: string, tab: int }
     readonly property int maxNavHistory: 64
-    property var navHistory: [{ route: "home", kind: "", id: "" }]
+    property var navHistory: [{ route: "home", kind: "", id: "", genre: "", tab: 0 }]
     property int navIndex: 0
     property bool nowPlayingOpen: false
     property int nowPlayingInitialTab: 0 // 0=Lyrics, 1=Queue, 2=Similar
@@ -136,16 +152,25 @@ ApplicationWindow {
         }
     }
 
-    function pushRoute(route, id, kind, replaceTop) {
+    function pushRoute(route, id, kind, replaceTop, shelfGenre) {
         const cleanId = id || ""
         const cleanKind = kind || ""
+        const targetGenre = (route === "recordshelf")
+            ? (shelfGenre !== undefined ? String(shelfGenre).trim() : libraryController.activeGenre)
+            : ""
+        const targetTab = (route === "recordshelf") ? win.recordShelfTab : 0
         const cur = navHistory[navIndex]
-        if (cur && cur.route === route && cur.kind === cleanKind && cur.id === cleanId) {
+        if (cur
+            && cur.route === route
+            && cur.kind === cleanKind
+            && cur.id === cleanId
+            && (cur.genre || "") === targetGenre
+            && (cur.tab || 0) === targetTab) {
             setNowPlayingOpen(false)
             return false
         }
         let nextHist = navHistory.slice(0, replaceTop ? navIndex : navIndex + 1)
-        nextHist.push({ route: route, kind: cleanKind, id: cleanId })
+        nextHist.push({ route: route, kind: cleanKind, id: cleanId, genre: targetGenre, tab: targetTab })
         if (nextHist.length > maxNavHistory)
             nextHist = nextHist.slice(nextHist.length - maxNavHistory)
         navHistory = nextHist
@@ -156,6 +181,8 @@ ApplicationWindow {
         transitionDir = replaceTop ? 0 : ((route === "detail" || route === "search") ? 1 : 0)
         if (!replaceTop)
             pageTransition.restart()
+        if (route === "recordshelf" && libraryController.activeGenre !== targetGenre)
+            libraryController.filterAlbumsByGenre(targetGenre)
         ensureRouteDataLoaded(route)
         return true
     }
@@ -197,6 +224,12 @@ ApplicationWindow {
         const cur = navHistory[navIndex]
         if (!cur)
             return
+        if (cur.route === "recordshelf") {
+            const desiredGenre = cur.genre || ""
+            if (libraryController.activeGenre !== desiredGenre)
+                libraryController.filterAlbumsByGenre(desiredGenre)
+            win.recordShelfTab = cur.tab !== undefined ? cur.tab : 0
+        }
         ensureRouteDataLoaded(cur.route)
         if (cur.route === "detail" && cur.id.length > 0) {
             if (cur.kind === "album") libraryController.openAlbum(cur.id)
@@ -265,6 +298,24 @@ ApplicationWindow {
         enabled: libraryController.connected && !topBar.searchFocused
             && (!win.activeFocusItem || !(win.activeFocusItem instanceof TextInput))
         onActivated: playerController.togglePlayPause()
+    }
+
+    Shortcut {
+        sequences: ["Toggle Media Play/Pause", "Media Play", "Media Pause"]
+        enabled: libraryController.connected
+        onActivated: playerController.togglePlayPause()
+    }
+
+    Shortcut {
+        sequence: "Media Next"
+        enabled: libraryController.connected
+        onActivated: playerController.next()
+    }
+
+    Shortcut {
+        sequence: "Media Previous"
+        enabled: libraryController.connected
+        onActivated: playerController.previous()
     }
 
     // Unauthenticated login screen (lazy-mounted so credentials/buffers drop immediately upon login)
@@ -397,7 +448,23 @@ ApplicationWindow {
                             favoritesMode: false
                             activeTab: win.recordShelfTab
                             albumDisplayMode: win.recordShelfDisplayMode
-                            onTabSelected: function(idx) { win.recordShelfTab = idx }
+                            onTabSelected: function(idx) {
+                                win.recordShelfTab = idx
+                                if (win.navIndex >= 0 && win.navIndex < win.navHistory.length) {
+                                    const cur = win.navHistory[win.navIndex]
+                                    if (cur && cur.route === "recordshelf" && cur.tab !== idx) {
+                                        let copy = win.navHistory.slice()
+                                        copy[win.navIndex] = {
+                                            route: cur.route,
+                                            kind: cur.kind,
+                                            id: cur.id,
+                                            genre: cur.genre || "",
+                                            tab: idx
+                                        }
+                                        win.navHistory = copy
+                                    }
+                                }
+                            }
                             onDisplayModeSelected: function(mode) { win.recordShelfDisplayMode = mode }
                             onOpenAlbumRequested: function(albumId) { win.openAlbum(albumId) }
                             onOpenArtistRequested: function(artistId) { win.openArtist(artistId) }
@@ -433,10 +500,10 @@ ApplicationWindow {
                         active: libraryController.connected && win.currentRoute === "genres"
                         visible: active
                         sourceComponent: GenresView {
-                            onGenreSelected: function(_genreName) {
+                            onGenreSelected: function(genreName) {
                                 win.recordShelfTab = 0
                                 win.recordShelfDisplayMode = 0
-                                win.pushRoute("recordshelf", "")
+                                win.pushRoute("recordshelf", "", "", false, genreName)
                             }
                         }
                     }
