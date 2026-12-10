@@ -52,23 +52,76 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: 28
+        spacing: 12
         z: 10
 
         Column {
             spacing: 4
-            width: parent.width - sourceSwitch.width
+            width: Math.max(0, parent.width - sourceSwitch.width - 12 - (genreClearPill.visible ? genreClearPill.width + 12 : 0))
 
             Text {
+                width: parent.width
                 text: "3D Coverflow 唱片墙"
                 color: Theme.textPrimary
                 font.pixelSize: 26
                 font.weight: Font.Bold
+                elide: Text.ElideRight
             }
 
             Text {
-                text: "使用鼠标滚轮、拖拽或左右方向键翻阅唱片 · 回车立即播放"
+                width: parent.width
+                text: (root.sourceMode === 0 && libraryController.activeGenre.length > 0)
+                    ? ("当前筛选曲风: " + libraryController.activeGenre)
+                    : "使用鼠标滚轮、拖拽或左右方向键翻阅唱片 · 回车立即播放"
+                textFormat: Text.PlainText
                 color: Theme.textSecondary
                 font.pixelSize: 13
+                elide: Text.ElideRight
+            }
+        }
+
+        Rectangle {
+            id: genreClearPill
+            visible: root.sourceMode === 0 && libraryController.activeGenre.length > 0
+            anchors.verticalCenter: parent.verticalCenter
+            height: 32
+            width: Math.min(220, genreClearRow.implicitWidth + 18)
+            radius: 16
+            color: genreClearHover.containsMouse
+                ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.24)
+                : Theme.accentBg
+            border.width: 1
+            border.color: Theme.accentBorder
+
+            Row {
+                id: genreClearRow
+                anchors.centerIn: parent
+                spacing: 6
+
+                Text {
+                    width: Math.min(implicitWidth, 176)
+                    text: libraryController.activeGenre
+                    textFormat: Text.PlainText
+                    color: Theme.accent
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+
+                Icon {
+                    name: "x"
+                    size: 12
+                    color: Theme.accent
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+
+            MouseArea {
+                id: genreClearHover
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: libraryController.filterAlbumsByGenre("")
             }
         }
 
@@ -85,7 +138,9 @@ Item {
             ]
             onActivated: function(idx) {
                 root.sourceMode = idx
-                if (idx === 1)
+                if (idx === 0)
+                    libraryController.ensureLibraryAlbumsLoaded()
+                else
                     libraryController.ensurePlaylistsLoaded()
             }
         }
@@ -300,6 +355,69 @@ Item {
             else
                 coverFlow.incrementCurrentIndex()
             root.wheelAccum = 0
+        }
+    }
+
+    // Empty / Loading / Error fallback when activeModel has no items
+    Column {
+        anchors.centerIn: parent
+        width: Math.min(420, parent.width - 80)
+        spacing: 14
+        visible: coverFlow.count === 0
+
+        readonly property bool isLoading: root.sourceMode === 0
+            ? libraryController.loadingMoreAlbums
+            : libraryController.playlistsLoading
+        readonly property string errorText: root.sourceMode === 0
+            ? libraryController.albumsError
+            : libraryController.playlistsError
+
+        Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: parent.isLoading
+                ? (root.sourceMode === 0 ? "正在加载专辑..." : "正在加载歌单...")
+                : (parent.errorText.length > 0
+                    ? parent.errorText
+                    : (root.sourceMode === 0
+                        ? (libraryController.activeGenre.length > 0 ? "该曲风下暂无专辑" : "曲库暂无专辑")
+                        : "暂无 Navidrome 歌单"))
+            color: (!parent.isLoading && parent.errorText.length > 0) ? Theme.dangerColor : Theme.textSecondary
+            font.pixelSize: 14
+        }
+
+        Rectangle {
+            visible: !parent.isLoading && parent.errorText.length > 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 128
+            height: 36
+            radius: 18
+            color: cfRetryHover.containsMouse ? Theme.bgCardHover : Theme.bgElevated
+            border.width: 1
+            border.color: Theme.dangerColor
+
+            Text {
+                anchors.centerIn: parent
+                text: "重新加载"
+                color: Theme.dangerColor
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+
+            MouseArea {
+                id: cfRetryHover
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (root.sourceMode === 0)
+                        libraryController.ensureLibraryAlbumsLoaded()
+                    else
+                        libraryController.ensurePlaylistsLoaded()
+                }
+            }
         }
     }
 

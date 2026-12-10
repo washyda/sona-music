@@ -405,25 +405,49 @@ void PlayerController::startStreamForCurrent() {
     if (currentAudioBadge() != prevBadge) {
         emit trackChanged();
     }
-    const qint64 initialPosMs = m_deferredSeekMs > 0 ? m_deferredSeekMs : 0;
-    const int initialOffsetSec = (m_transcodingStream && initialPosMs > 0)
-        ? static_cast<int>(initialPosMs / 1000)
-        : 0;
-    m_streamOffsetMs = static_cast<qint64>(initialOffsetSec) * 1000;
+    const qint64 rawInitialPosMs = m_deferredSeekMs > 0 ? m_deferredSeekMs : 0;
+    const qint64 totalDur = durationMs();
+    const qint64 initialPosMs = (totalDur > 0) ? std::min(rawInitialPosMs, totalDur) : rawInitialPosMs;
+    int initialOffsetSec = 0;
+    if (m_transcodingStream && initialPosMs > 0) {
+        const int requestedSec = static_cast<int>(initialPosMs / 1000);
+        if (totalDur > 0) {
+            const int maxSec = totalDur > 1000 ? static_cast<int>((totalDur - 1000) / 1000) : 0;
+            initialOffsetSec = std::clamp(requestedSec, 0, maxSec);
+        } else {
+            initialOffsetSec = requestedSec;
+        }
+    }
     m_endedAtTail = false;
     m_errorText.clear();
     const QUrl url = m_client->buildStreamUrl(track.id, m_activeFormat, m_activeMaxBitRate, initialOffsetSec);
     if (url.isEmpty()) {
+        m_seekSettleTimer.stop();
         m_hasActiveStream = false;
         m_awaitingMediaLoad = false;
         m_desiredPlaying = false;
+        m_streamOffsetMs = 0;
         m_deferredSeekMs = -1;
+        m_pendingSeekTargetMs = -1;
+        m_pendingSeekFromMs = -1;
         emit playbackStateChanged();
         return;
     }
 
+    m_streamOffsetMs = static_cast<qint64>(initialOffsetSec) * 1000;
+    m_seekSettleTimer.stop();
+    m_pendingSeekTargetMs = -1;
+    m_pendingSeekFromMs = -1;
     if (m_transcodingStream) {
         m_deferredSeekMs = -1;
+        if (initialPosMs > 0) {
+            m_pendingSeekFromMs = m_streamOffsetMs;
+            m_pendingSeekTargetMs = initialPosMs;
+            m_pendingSeekTimer.restart();
+            m_seekSettleTimer.start(3000);
+        }
+    } else if (m_deferredSeekMs > 0) {
+        m_deferredSeekMs = initialPosMs;
     }
     m_hasActiveStream = true;
     m_awaitingMediaLoad = true;
@@ -436,14 +460,23 @@ void PlayerController::startStreamForCurrent() {
     if (immediateStatus == QMediaPlayer::LoadedMedia || immediateStatus == QMediaPlayer::BufferedMedia) {
         m_awaitingMediaLoad = false;
         if (m_deferredSeekMs > 0) {
-            m_player.setPosition(m_deferredSeekMs);
+            const qint64 target = m_deferredSeekMs;
             m_deferredSeekMs = -1;
+            m_pendingSeekFromMs = 0;
+            m_pendingSeekTargetMs = target;
+            m_pendingSeekTimer.restart();
+            m_seekSettleTimer.start(800);
+            m_player.setPosition(target);
         }
     } else if (immediateStatus == QMediaPlayer::InvalidMedia) {
+        m_seekSettleTimer.stop();
         m_hasActiveStream = false;
         m_awaitingMediaLoad = false;
         m_desiredPlaying = false;
+        m_streamOffsetMs = 0;
         m_deferredSeekMs = -1;
+        m_pendingSeekTargetMs = -1;
+        m_pendingSeekFromMs = -1;
         emit playbackStateChanged();
         return;
     }
@@ -502,6 +535,7 @@ void PlayerController::applyStreamFormatChange() {
             m_player.setSource(QUrl());
             m_restartingForSeek = false;
         }
+        m_streamOffsetMs = 0;
         m_deferredSeekMs = resumePos > 0 ? resumePos : -1;
         emit trackChanged();
         emit playbackStateChanged();

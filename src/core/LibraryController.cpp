@@ -441,6 +441,7 @@ void LibraryController::reloadLibraryAlbums() {
     }
     const quint64 sessionGen = m_sessionGeneration;
     const quint64 browseGen = ++m_albumBrowseGeneration;
+    m_libraryAlbumsLoaded = false;
     m_albumOffset = 0;
     m_hasMoreAlbums = true;
     m_loadingMoreAlbums = true;
