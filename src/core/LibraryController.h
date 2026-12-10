@@ -31,6 +31,8 @@ class LibraryController : public QObject {
     Q_PROPERTY(AlbumListModel* starredAlbums READ starredAlbums CONSTANT)
     Q_PROPERTY(TrackListModel* starredSongs READ starredSongs CONSTANT)
     Q_PROPERTY(ArtistListModel* starredArtists READ starredArtists CONSTANT)
+    Q_PROPERTY(bool starredLoading READ starredLoading NOTIFY starredStateChanged)
+    Q_PROPERTY(QString starredError READ starredError NOTIFY starredStateChanged)
 
     Q_PROPERTY(AlbumListModel* libraryAlbums READ libraryAlbums CONSTANT)
     Q_PROPERTY(QString albumSortMode READ albumSortMode NOTIFY albumBrowseChanged)
@@ -90,6 +92,8 @@ public:
     AlbumListModel* starredAlbums() { return &m_starredAlbums; }
     TrackListModel* starredSongs() { return &m_starredSongs; }
     ArtistListModel* starredArtists() { return &m_starredArtists; }
+    bool starredLoading() const { return m_starredLoading; }
+    QString starredError() const { return m_starredError; }
 
     AlbumListModel* libraryAlbums() { return &m_libraryAlbums; }
     QString albumSortMode() const { return m_albumSortMode; }
@@ -171,6 +175,7 @@ signals:
     void songsBrowseChanged();
     void playlistsStateChanged();
     void genresStateChanged();
+    void starredStateChanged();
     void detailChanged();
     void searchChanged();
     void songStarredUpdated(const QString& songId, bool starred);
@@ -257,6 +262,7 @@ private:
     QString m_genresError;
     bool m_starredLoaded = false;
     bool m_starredLoading = false;
+    QString m_starredError;
     bool m_playlistsLoaded = false;
     bool m_playlistsLoading = false;
     QString m_playlistsError;

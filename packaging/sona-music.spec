@@ -1,4 +1,4 @@
-%{!?package_version:%global package_version 0.2.10}
+%{!?package_version:%global package_version 0.2.11}
 %global debug_package %{nil}
 
 Name:           sona-music
@@ -44,6 +44,11 @@ install -Dm0644 %{SOURCE3} %{buildroot}%{_licensedir}/%{name}/LICENSE
 %{_datadir}/icons/hicolor/scalable/apps/sona-music.svg
 
 %changelog
+* Thu Dec 10 2026 Sona Music contributors - 0.2.11-1
+- Expose starredLoading/starredError state in LibraryController and add loading, empty, and retry fallbacks across RecordShelfView favorites and library tabs; update 3D shelf modelEpoch on rowsInserted
+- Polish transcode resume state in PlayerController, reset album reload flag properly, and add empty/loading/error states and genre filter pill to CoverflowView
+- Include follow-up review fixes across CoverImageProvider, LyricsController, PlayerController, SubsonicClient, and QML views
+
 * Thu Dec 10 2026 Sona Music contributors - 0.2.10-1
 - Fix C++ shutdown lifetime, thread-safety, and QQuickImageResponse::cancel() leak hazards across CoverImageProvider, CoverColorExtractor, and SubsonicClient
 - Move saved credentials out of settings.ini into 0700/0600 atomic files, debounce volume persistence, strictly percent-encode Subsonic query parameters, and enforce Text.PlainText across metadata surfaces

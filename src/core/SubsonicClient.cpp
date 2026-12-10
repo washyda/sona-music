@@ -17,7 +17,7 @@
 #include <cmath>
 
 #ifndef SONA_APP_VERSION
-#define SONA_APP_VERSION "0.2.10"
+#define SONA_APP_VERSION "0.2.11"
 #endif
 
 namespace {

@@ -160,6 +160,7 @@ void LibraryController::clearSessionState(bool clearClientCredentials) {
     m_genresError.clear();
     m_starredLoaded = false;
     m_starredLoading = false;
+    m_starredError.clear();
     m_playlistsLoaded = false;
     m_playlistsLoading = false;
     m_playlistsError.clear();
@@ -195,6 +196,7 @@ void LibraryController::clearSessionState(bool clearClientCredentials) {
     emit songsBrowseChanged();
     emit playlistsStateChanged();
     emit genresStateChanged();
+    emit starredStateChanged();
     emit detailChanged();
     emit searchChanged();
 }
@@ -364,6 +366,8 @@ void LibraryController::refreshStarred() {
         return;
     }
     m_starredLoading = true;
+    m_starredError.clear();
+    emit starredStateChanged();
     const quint64 sessionGen = m_sessionGeneration;
     const quint64 starredGen = ++m_starredGeneration;
     QPointer<LibraryController> self(this);
@@ -374,15 +378,19 @@ void LibraryController::refreshStarred() {
         self->m_starredLoading = false;
         if (!err.isEmpty()) {
             self->m_starredLoaded = false;
+            self->m_starredError = err;
+            emit self->starredStateChanged();
             return;
         }
         self->m_starredLoaded = true;
+        self->m_starredError.clear();
         self->m_starredArtists.setItems(std::move(artists));
         self->m_starredAlbums.setItems(std::move(albums));
         self->m_starredSongs.setItems(std::move(songs));
         for (const auto& op : std::as_const(self->m_pendingStarOps)) {
             self->applyStarLocally(op.kind, op.id, op.desiredStarred);
         }
+        emit self->starredStateChanged();
     });
 }
 
