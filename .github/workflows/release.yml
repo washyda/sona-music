@@ -1,0 +1,260 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional package version override (for example: 0.2.11)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-deb:
+    name: Build DEB (Ubuntu 26.04 x86_64)
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+    steps:
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            cmake \
+            ninja-build \
+            g++ \
+            pkg-config \
+            dpkg-dev \
+            desktop-file-utils \
+            binutils \
+            libgl-dev \
+            libvulkan-dev \
+            libxkbcommon-dev \
+            qt6-base-dev \
+            qt6-base-dev-tools \
+            qt6-declarative-dev \
+            qt6-multimedia-dev \
+            qt6-svg-dev \
+            qt6-shadertools-dev \
+            qt6-shader-baker \
+            qml6-module-qtqml \
+            qml6-module-qtqml-models \
+            qml6-module-qtqml-workerscript \
+            qml6-module-qtquick \
+            qml6-module-qtquick-controls \
+            qml6-module-qtquick-templates \
+            qml6-module-qtquick-window \
+            libqt6multimedia6 \
+            libqt6svg6 \
+            fonts-dejavu-core
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package version
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_STR: ${{ github.ref }}
+          GITHUB_REF_NAME_STR: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$INPUT_VERSION" ]]; then
+            raw="$INPUT_VERSION"
+          elif [[ "$GITHUB_REF_STR" == refs/tags/v* ]]; then
+            raw="$GITHUB_REF_NAME_STR"
+          else
+            raw="$(sed -n 's/^project(SonaMusic VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n1)"
+          fi
+          version="${raw#v}"
+          if [[ ! "$version" =~ ^[0-9]+([.][0-9]+)*$ ]]; then
+            echo "Invalid package version: $version" >&2
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build and run core tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$runtime_dir"' EXIT
+          cmake -S . -B build-test -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build-test --target sona-core-tests
+          XDG_RUNTIME_DIR="$runtime_dir" QT_QPA_PLATFORM=offscreen ctest --test-dir build-test --output-on-failure
+
+      - name: Build DEB package
+        shell: bash
+        run: ./scripts/build-deb.sh "${{ steps.version.outputs.value }}" ubuntu26.04
+
+      - name: Verify DEB package installation and startup
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          deb_file="$(find dist -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          dpkg-deb --info "$deb_file"
+          dpkg-deb --contents "$deb_file"
+          apt-get install -y --no-install-recommends "./$deb_file"
+          runtime_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$runtime_dir"' EXIT
+          set +e
+          XDG_RUNTIME_DIR="$runtime_dir" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 3 /usr/bin/sona-music
+          rc=$?
+          set -e
+          if [[ "$rc" -ne 124 ]]; then
+            echo "Expected offscreen smoke launch exit code 124, got $rc" >&2
+            exit 1
+          fi
+
+      - name: Upload DEB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sona-music-deb-ubuntu-26.04-x86_64
+          path: dist/*.deb
+          if-no-files-found: error
+
+  build-rpm:
+    name: Build RPM (Fedora 45 x86_64)
+    runs-on: ubuntu-latest
+    container:
+      image: quay.io/fedora/fedora:45
+    steps:
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          dnf install -y --setopt=install_weak_deps=False \
+            ca-certificates \
+            tar \
+            gzip \
+            findutils \
+            cmake \
+            ninja-build \
+            gcc-c++ \
+            rpm-build \
+            redhat-rpm-config \
+            desktop-file-utils \
+            qt6-qtbase-devel \
+            qt6-qtdeclarative-devel \
+            qt6-qtmultimedia-devel \
+            qt6-qtsvg-devel \
+            qt6-qtshadertools-devel \
+            dejavu-sans-fonts
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package version
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_STR: ${{ github.ref }}
+          GITHUB_REF_NAME_STR: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$INPUT_VERSION" ]]; then
+            raw="$INPUT_VERSION"
+          elif [[ "$GITHUB_REF_STR" == refs/tags/v* ]]; then
+            raw="$GITHUB_REF_NAME_STR"
+          else
+            raw="$(sed -n 's/^project(SonaMusic VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n1)"
+          fi
+          version="${raw#v}"
+          if [[ ! "$version" =~ ^[0-9]+([.][0-9]+)*$ ]]; then
+            echo "Invalid package version: $version" >&2
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build and run core tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$runtime_dir"' EXIT
+          cmake -S . -B build-test -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build-test --target sona-core-tests
+          XDG_RUNTIME_DIR="$runtime_dir" QT_QPA_PLATFORM=offscreen ctest --test-dir build-test --output-on-failure
+
+      - name: Build RPM package
+        shell: bash
+        run: ./scripts/build-rpm.sh "${{ steps.version.outputs.value }}"
+
+      - name: Verify RPM package installation and startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          rpm_file="$(find dist -maxdepth 1 -type f -name '*.rpm' -print -quit)"
+          rpm -qip "$rpm_file"
+          rpm -qlp "$rpm_file"
+          dnf install -y "./$rpm_file"
+          runtime_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$runtime_dir"' EXIT
+          set +e
+          XDG_RUNTIME_DIR="$runtime_dir" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 3 /usr/bin/sona-music
+          rc=$?
+          set -e
+          if [[ "$rc" -ne 124 ]]; then
+            echo "Expected offscreen smoke launch exit code 124, got $rc" >&2
+            exit 1
+          fi
+
+      - name: Upload RPM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sona-music-rpm-fedora-45-x86_64
+          path: dist/*.rpm
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs:
+      - build-deb
+      - build-rpm
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum *.deb *.rpm > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

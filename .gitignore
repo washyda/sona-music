@@ -2,6 +2,8 @@
 /build-rpm
 /build-*
 /dist/*.rpm
+/dist/*.deb
+/dist/SHA256SUMS.txt
 .cache/
 .qmlls.ini
 CMakeLists.txt.user*
