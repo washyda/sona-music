@@ -38,13 +38,24 @@ PlayerController::PlayerController(
     , m_lyrics(lyrics)
     , m_colorExtractor(colorExtractor)
     , m_coverProvider(coverProvider) {
-    m_player.setAudioOutput(&m_audioOutput);
+    const QAudioDevice initialDevice = QMediaDevices::defaultAudioOutput();
+    m_audioOutput = initialDevice.isNull()
+        ? std::make_unique<QAudioOutput>()
+        : std::make_unique<QAudioOutput>(initialDevice);
+    m_activeAudioDeviceId = m_audioOutput->device().id();
+    m_activeAudioFormat = m_audioOutput->device().preferredFormat();
+    applyAudioOutputVolume();
+    m_player.setAudioOutput(m_audioOutput.get());
+
+    // Qt's PulseAudio/PipeWire sink pins streams with node.dont-reconnect, so follow default output changes explicitly.
+    m_audioRouteTimer.setSingleShot(true);
+    m_audioRouteTimer.setInterval(220);
+    connect(&m_audioRouteTimer, &QTimer::timeout, this, [this]() { syncDefaultAudioOutput(true); });
+    connect(&m_mediaDevices, &QMediaDevices::audioOutputsChanged, this, &PlayerController::scheduleAudioOutputSync);
+
     if (m_settings) {
-        m_audioOutput.setVolume(static_cast<float>(m_settings->volume()));
         connect(m_settings, &SettingsStore::volumeChanged, this, [this]() {
-            if (!m_muted && m_settings) {
-                m_audioOutput.setVolume(static_cast<float>(m_settings->volume()));
-            }
+            applyAudioOutputVolume();
             emit audioChanged();
         });
         connect(m_settings, &SettingsStore::shuffleChanged, this, [this]() {
@@ -60,8 +71,6 @@ PlayerController::PlayerController(
         });
         connect(m_settings, &SettingsStore::audioFormatChanged, this, &PlayerController::applyStreamFormatChange);
         connect(m_settings, &SettingsStore::maxBitRateChanged, this, &PlayerController::applyStreamFormatChange);
-    } else {
-        m_audioOutput.setVolume(0.85f);
     }
 
     m_seekSettleTimer.setSingleShot(true);
@@ -157,12 +166,59 @@ PlayerController::PlayerController(
 
 PlayerController::~PlayerController() {
     m_restartingForSeek = true;
+    m_audioRouteTimer.stop();
+    m_mediaDevices.disconnect(this);
     m_seekSettleTimer.stop();
     cancelPrefetchedCovers();
     m_player.disconnect(this);
     m_player.stop();
     m_player.setSource(QUrl());
     m_player.setAudioOutput(nullptr);
+}
+
+void PlayerController::applyAudioOutputVolume() {
+    if (!m_audioOutput) {
+        return;
+    }
+    m_audioOutput->setMuted(m_muted);
+    m_audioOutput->setVolume(m_muted ? 0.0f : static_cast<float>(volume()));
+}
+
+void PlayerController::scheduleAudioOutputSync() {
+    m_audioRouteTimer.start();
+}
+
+void PlayerController::syncDefaultAudioOutput(bool allowResume) {
+    m_audioRouteTimer.stop();
+    const QAudioDevice nextDefault = QMediaDevices::defaultAudioOutput();
+    if (nextDefault.isNull()) {
+        return;
+    }
+    const QByteArray nextId = nextDefault.id();
+    const QAudioFormat nextFormat = nextDefault.preferredFormat();
+    if (m_audioOutput
+        && nextId == m_activeAudioDeviceId
+        && nextId == m_audioOutput->device().id()
+        && nextFormat == m_activeAudioFormat) {
+        return;
+    }
+
+    const bool shouldResume = allowResume && m_hasActiveStream && !m_endedAtTail && m_desiredPlaying;
+    auto nextOutput = std::make_unique<QAudioOutput>(nextDefault);
+    nextOutput->setMuted(m_muted);
+    nextOutput->setVolume(m_muted ? 0.0f : static_cast<float>(volume()));
+
+    m_activeAudioDeviceId = nextOutput->device().id();
+    m_activeAudioFormat = nextOutput->device().preferredFormat();
+
+    auto previousOutput = std::move(m_audioOutput);
+    m_audioOutput = std::move(nextOutput);
+    m_player.setAudioOutput(m_audioOutput.get());
+    previousOutput.reset();
+
+    if (shouldResume && m_player.playbackState() != QMediaPlayer::PlayingState) {
+        m_player.play();
+    }
 }
 
 QString PlayerController::currentTrackId() const {
@@ -454,6 +510,7 @@ void PlayerController::startStreamForCurrent() {
     m_desiredPlaying = true;
     m_restartingForSeek = true;
     m_player.stop();
+    syncDefaultAudioOutput(false);
     m_player.setSource(url);
     m_restartingForSeek = false;
     const auto immediateStatus = m_player.mediaStatus();
@@ -626,6 +683,7 @@ void PlayerController::togglePlayPause() {
         m_seekSettleTimer.stop();
         m_player.pause();
     } else {
+        syncDefaultAudioOutput(false);
         m_desiredPlaying = true;
         if (!m_errorText.isEmpty()) {
             m_errorText.clear();
@@ -844,19 +902,19 @@ void PlayerController::setVolume(double volume) {
         m_settings->setVolume(clamped);
         const bool settingsChanged = (before != m_settings->volume());
         if (wasMuted != m_muted && !settingsChanged) {
-            m_audioOutput.setVolume(static_cast<float>(clamped));
+            applyAudioOutputVolume();
             emit audioChanged();
         }
     } else {
         m_fallbackVolume = clamped;
-        m_audioOutput.setVolume(static_cast<float>(clamped));
+        applyAudioOutputVolume();
         emit audioChanged();
     }
 }
 
 void PlayerController::toggleMute() {
     m_muted = !m_muted;
-    m_audioOutput.setVolume(m_muted ? 0.0f : static_cast<float>(volume()));
+    applyAudioOutputVolume();
     emit audioChanged();
 }
 

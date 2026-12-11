@@ -11,6 +11,7 @@ Item {
 
     readonly property bool isWindowActive: !Window.window
         || (Window.window.visible && Window.window.visibility !== Window.Minimized)
+    readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1.0
     readonly property bool needsSmoothClock: isWindowActive
         && isOpen
         && isTabActive
@@ -129,31 +130,20 @@ Item {
     }
 
     Component {
-        id: activeGlowComp
-        Text {
-            width: parent ? parent.areaWidth : 120
-            text: parent ? parent.lyricText : ""
-            textFormat: Text.PlainText
-            color: Theme.dynamicAccent
-            opacity: Theme.isDark ? 0.24 : 0.14
-            font.pixelSize: 28
-            font.weight: Font.Bold
-            lineHeight: 1.15
-            wrapMode: Text.Wrap
-        }
-    }
-
-    Component {
         id: translationComp
         Text {
             width: parent ? parent.areaWidth : 120
             text: parent ? parent.lyricTranslation : ""
             textFormat: Text.PlainText
+            renderType: Text.NativeRendering
             color: Theme.textSecondary
             opacity: parent && parent.isCurrentLine ? 0.92 : 0.78
             font.pixelSize: 16
             font.weight: Font.Medium
-            lineHeight: 1.3
+            font.letterSpacing: 0.25
+            font.hintingPreference: Font.PreferNoHinting
+            lineHeightMode: Text.ProportionalHeight
+            lineHeight: 1.34
             wrapMode: Text.Wrap
         }
     }
@@ -177,9 +167,10 @@ Item {
                         0.0,
                         Math.min(1.0, (root.smoothPosMs - wStart) / (wEnd - wStart)))
                     readonly property bool isSweeping: wordProgress > 0.001 && wordProgress < 0.999
+                    readonly property real splitX: wordCell.width * wordCell.wordProgress
                     readonly property real floatY: isSweeping
                         ? (-2.5 * Math.sin(wordProgress * Math.PI))
-                        : (wordProgress >= 0.999 ? -0.8 : 0.0)
+                        : (wordProgress >= 0.999 ? -1.0 : 0.0)
 
                     width: Math.min(wordFlow.width, baseWord.implicitWidth)
                     height: baseWord.implicitHeight
@@ -187,30 +178,65 @@ Item {
 
                     Text {
                         id: baseWord
+                        visible: !wordCell.isSweeping
                         text: wordCell.modelData.text
                         textFormat: Text.PlainText
+                        renderType: Text.NativeRendering
                         color: Theme.textPrimary
                         opacity: wordCell.wordProgress >= 0.999 ? 1.0 : 0.36
-                        font.pixelSize: 28
-                        font.weight: Font.Bold
-                        lineHeight: 1.15
+                        font.pixelSize: 30
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.45
+                        font.hintingPreference: Font.PreferNoHinting
+                        lineHeightMode: Text.ProportionalHeight
+                        lineHeight: 1.28
                     }
 
+                    // Non-overlapping swept/unswept halves prevent double-blending antialiased glyph edges
                     Item {
                         visible: wordCell.isSweeping
-                        anchors.left: parent.left
-                        anchors.top: parent.top
-                        width: wordCell.width * wordCell.wordProgress
+                        x: -2
+                        y: 0
+                        width: wordCell.splitX + 2
                         height: baseWord.implicitHeight
                         clip: wordCell.isSweeping
 
                         Text {
+                            x: 2
                             text: wordCell.modelData.text
                             textFormat: Text.PlainText
+                            renderType: Text.NativeRendering
                             color: Theme.textPrimary
-                            font.pixelSize: 28
-                            font.weight: Font.Bold
-                            lineHeight: 1.15
+                            font.pixelSize: 30
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 0.45
+                            font.hintingPreference: Font.PreferNoHinting
+                            lineHeightMode: Text.ProportionalHeight
+                            lineHeight: 1.28
+                        }
+                    }
+
+                    Item {
+                        visible: wordCell.isSweeping
+                        x: wordCell.splitX
+                        y: 0
+                        width: Math.max(0, wordCell.width - wordCell.splitX + 2)
+                        height: baseWord.implicitHeight
+                        clip: wordCell.isSweeping
+
+                        Text {
+                            x: -wordCell.splitX
+                            text: wordCell.modelData.text
+                            textFormat: Text.PlainText
+                            renderType: Text.NativeRendering
+                            color: Theme.textPrimary
+                            opacity: 0.36
+                            font.pixelSize: 30
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 0.45
+                            font.hintingPreference: Font.PreferNoHinting
+                            lineHeightMode: Text.ProportionalHeight
+                            lineHeight: 1.28
                         }
                     }
                 }
@@ -370,9 +396,15 @@ Item {
 
     Item {
         id: lyricsViewport
-        anchors.fill: parent
+        x: 0
+        y: 0
+        width: Math.round(root.width)
+        height: Math.round(root.height)
         visible: lyricsList.count > 0
         layer.enabled: lyricsList.count > 0 && root.isWindowActive && root.visible && root.isTabActive
+        layer.textureSize: Qt.size(
+            Math.max(1, Math.round(width * root.dpr)),
+            Math.max(1, Math.round(height * root.dpr)))
         layer.smooth: true
         layer.effect: ShaderEffect {
             property variant source
@@ -453,7 +485,8 @@ Item {
                 const maxY = Math.max(minY, originY + contentHeight - height + bottomMargin)
                 const itemBodyH = item.bodyHeight !== undefined ? item.bodyHeight : item.height
                 const liveTarget = (item.y + itemBodyH * 0.5) - height * 0.30
-                return Math.max(minY, Math.min(maxY, liveTarget))
+                const clamped = Math.max(minY, Math.min(maxY, liveTarget))
+                return Math.round(clamped * root.dpr) / root.dpr
             }
 
             function syncFocusBand() {
@@ -470,7 +503,7 @@ Item {
                 const item = itemAtIndex(idx)
                 if (!item)
                     return
-                const nextHalf = Math.min(0.24, Math.max(0.06, (item.height * 0.5 + 18) / Math.max(1.0, height)))
+                const nextHalf = Math.min(0.26, Math.max(0.07, (item.height * 0.5 + 24) / Math.max(1.0, height)))
                 const normY = ((item.y + item.height * 0.5) - contentY) / Math.max(1.0, height)
                 const nextCenter = Math.max(0.16, Math.min(0.84, normY))
                 if (Math.abs(nextHalf - activeBandHalf) > 0.001)
@@ -760,7 +793,7 @@ Item {
                     ? lyricsController.model.wordsAt(index)
                     : []
                 readonly property bool showInterludeDots: isCurrent && lyricsController.interludeActive
-                readonly property real textAreaWidth: Math.max(120, (lyricsList.width - 44) / 1.08)
+                readonly property real textAreaWidth: Math.max(120, Math.floor(lyricsList.width - 40))
 
                 // Continuous differential cascade offset matching amlv_lyrics.rs (zero frame-0 snap!)
                 readonly property real cascadeY: {
@@ -829,7 +862,8 @@ Item {
                     width: lyricDelegate.textAreaWidth
                     spacing: 5
                     transformOrigin: Item.Left
-                    scale: lyricDelegate.isCurrent ? 1.08 : (lyricHover.containsMouse ? 1.03 : 1.00)
+                    // Render active line at exact 1.0 native scale so FreeType glyphs never upscale-soften
+                    scale: lyricDelegate.isCurrent ? 1.0 : (lyricHover.containsMouse ? 0.96 : 0.925)
                     opacity: lyricDelegate.depthOpacity
 
                     property real liftY: lyricDelegate.isCurrent ? -3.0 : 0.0
@@ -859,17 +893,6 @@ Item {
                             ? wordFlowLoader.item.implicitHeight
                             : plainMainText.implicitHeight
 
-                        // Subtle glow behind active non-karaoke line (lazy-loaded for active line only)
-                        Loader {
-                            property string lyricText: lyricDelegate.text
-                            property real areaWidth: lyricDelegate.textAreaWidth
-                            active: lyricDelegate.isCurrent && lyricDelegate.wordList.length === 0
-                            visible: active
-                            width: lyricDelegate.textAreaWidth
-                            y: 1
-                            sourceComponent: activeGlowComp
-                        }
-
                         // Standard or inactive line text
                         Text {
                             id: plainMainText
@@ -877,10 +900,14 @@ Item {
                             width: lyricDelegate.textAreaWidth
                             text: lyricDelegate.text
                             textFormat: Text.PlainText
+                            renderType: Text.NativeRendering
                             color: Theme.textPrimary
-                            font.pixelSize: 28
-                            font.weight: Font.Bold
-                            lineHeight: 1.15
+                            font.pixelSize: 30
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 0.45
+                            font.hintingPreference: Font.PreferNoHinting
+                            lineHeightMode: Text.ProportionalHeight
+                            lineHeight: 1.28
                             wrapMode: Text.Wrap
                         }
 

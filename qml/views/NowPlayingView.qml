@@ -247,14 +247,14 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.leftMargin: Math.max(32, parent.width * 0.05)
-        anchors.rightMargin: Math.max(32, parent.width * 0.05)
+        anchors.leftMargin: Math.round(Math.max(32, parent.width * 0.05))
+        anchors.rightMargin: Math.round(Math.max(32, parent.width * 0.05))
         anchors.bottomMargin: 32
-        spacing: Math.max(32, parent.width * 0.05)
+        spacing: Math.round(Math.max(32, parent.width * 0.05))
 
         // LEFT COLUMN: Cover + Metadata + Progress + Transport
         Item {
-            width: Math.min(400, (parent.width - parent.spacing) * 0.44)
+            width: Math.round(Math.min(400, (parent.width - parent.spacing) * 0.44))
             height: parent.height
 
             Column {
@@ -621,7 +621,7 @@ Item {
 
         // RIGHT COLUMN: Segmented Switcher + Lyrics / Queue / Similar
         Item {
-            width: Math.max(260, parent.width - Math.min(400, (parent.width - parent.spacing) * 0.44) - parent.spacing)
+            width: Math.round(Math.max(260, parent.width - Math.round(Math.min(400, (parent.width - parent.spacing) * 0.44)) - parent.spacing))
             height: parent.height
 
             // Segmented Tabs Header (smooth sliding indicator pill)

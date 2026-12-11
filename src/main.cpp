@@ -99,6 +99,10 @@ int main(int argc, char* argv[]) {
     }
 
     QApplication app(argc, argv);
+    QFont defaultFont = app.font();
+    defaultFont.setStyleStrategy(static_cast<QFont::StyleStrategy>(
+        defaultFont.styleStrategy() | QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    app.setFont(defaultFont);
     app.setApplicationName(QStringLiteral("SonaMusic"));
     app.setOrganizationName(QStringLiteral("SonaMusic"));
     app.setApplicationDisplayName(QStringLiteral("Sona 音乐"));

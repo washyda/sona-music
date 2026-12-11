@@ -2,14 +2,20 @@
 
 #include "Models.h"
 
+#include <QAudioDevice>
+#include <QAudioFormat>
 #include <QAudioOutput>
+#include <QByteArray>
 #include <QElapsedTimer>
+#include <QMediaDevices>
 #include <QMediaPlayer>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QTimer>
 #include <QVector>
+
+#include <memory>
 
 class CoverColorExtractor;
 class CoverImageProvider;
@@ -118,6 +124,9 @@ signals:
     void audioChanged();
 
 private:
+    void applyAudioOutputVolume();
+    void scheduleAudioOutputSync();
+    void syncDefaultAudioOutput(bool allowResume = true);
     void playTrackAtIndex(int index);
     void startStreamForCurrent();
     void handleMediaStatusChanged(QMediaPlayer::MediaStatus status);
@@ -139,8 +148,12 @@ private:
     QPointer<CoverColorExtractor> m_colorExtractor;
     QPointer<CoverImageProvider> m_coverProvider;
 
+    QMediaDevices m_mediaDevices;
+    std::unique_ptr<QAudioOutput> m_audioOutput;
     QMediaPlayer m_player;
-    QAudioOutput m_audioOutput;
+    QByteArray m_activeAudioDeviceId;
+    QAudioFormat m_activeAudioFormat;
+    QTimer m_audioRouteTimer;
 
     TrackListModel m_queue;
     TrackListModel m_similarSongs;
