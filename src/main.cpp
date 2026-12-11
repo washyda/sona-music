@@ -11,6 +11,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QFont>
 #include <QIcon>
 #include <QLocalServer>
@@ -97,6 +98,18 @@ int main(int argc, char* argv[]) {
     if (!qEnvironmentVariableIsSet("QSG_ATLAS_HEIGHT") && !isOffscreen) {
         qputenv("QSG_ATLAS_HEIGHT", "1024");
     }
+#ifdef Q_OS_LINUX
+    // Prefer Qt's PulseAudio backend (via pipewire-pulse when available) unless overridden,
+    // avoiding a Qt 6.11 native PipeWire stream-teardown crash in libpipewire's on_remote_data.
+    if (!qEnvironmentVariableIsSet("QT_AUDIO_BACKEND")) {
+        const QString runtimeBase = qEnvironmentVariable("XDG_RUNTIME_DIR");
+        const bool hasPulse = !qEnvironmentVariable("PULSE_SERVER").trimmed().isEmpty()
+            || (!runtimeBase.isEmpty() && QFileInfo::exists(QDir(runtimeBase).filePath(QStringLiteral("pulse/native"))));
+        if (hasPulse) {
+            qputenv("QT_AUDIO_BACKEND", "pulseaudio");
+        }
+    }
+#endif
 
     QApplication app(argc, argv);
     QFont defaultFont = app.font();
