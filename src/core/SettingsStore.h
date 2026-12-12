@@ -1,8 +1,21 @@
 #pragma once
 
+#include "Models.h"
+
 #include <QObject>
 #include <QString>
 #include <QTimer>
+#include <QVector>
+
+struct SavedPlaybackState {
+    QVector<TrackItem> queue;
+    int currentIndex = -1;
+    qint64 positionMs = 0;
+
+    bool isValid() const {
+        return !queue.isEmpty() && currentIndex >= 0 && currentIndex < queue.size();
+    }
+};
 
 class SettingsStore : public QObject {
     Q_OBJECT
@@ -69,6 +82,10 @@ public:
     Q_INVOKABLE void flush();
     Q_INVOKABLE static QString normalizeServerUrl(const QString& rawUrl, bool* ok = nullptr);
 
+    SavedPlaybackState loadPlaybackState(const QString& serverUrl, const QString& username) const;
+    bool savePlaybackState(const QString& serverUrl, const QString& username, const SavedPlaybackState& state, bool syncToDisk = true) const;
+    void clearPlaybackState(const QString& serverUrl, const QString& username) const;
+
 signals:
     void serverUrlChanged();
     void usernameChanged();
@@ -83,10 +100,21 @@ signals:
     void repeatModeChanged();
 
 private:
+    template <typename T, typename Signal>
+    void updatePersistedSetting(T& field, T value, Signal signal) {
+        if (field == value) {
+            return;
+        }
+        field = std::move(value);
+        m_dirty = !persistSettingsAtomically();
+        emit (this->*signal)();
+    }
+
     bool persistSettingsAtomically() const;
     void scheduleFlush();
     void clearLegacyCredentials() const;
     QString credentialPathFor(const QString& url, const QString& username) const;
+    QString playbackStatePathFor(const QString& url, const QString& username) const;
 
     QString m_configDir;
     QString m_settingsPath;

@@ -5,6 +5,7 @@
 #include "SettingsStore.h"
 #include "SubsonicClient.h"
 
+#include <QCoreApplication>
 #include <QRandomGenerator>
 
 #include <algorithm>
@@ -12,6 +13,9 @@
 #include <numeric>
 
 namespace {
+constexpr int kPlaybackStateSaveDebounceMs = 500;
+constexpr qint64 kPositionCheckpointIntervalMs = 15000;
+
 bool willServerTranscode(const TrackItem& track, const QString& format, int maxBitRate) {
     // Must stay aligned with SubsonicClient::buildStreamUrl(), which only requests transcoding for "mp3".
     if (format != QLatin1String("mp3")) {
@@ -76,9 +80,21 @@ PlayerController::PlayerController(
     m_seekSettleTimer.setSingleShot(true);
     connect(&m_seekSettleTimer, &QTimer::timeout, this, &PlayerController::handleSeekSettleTimeout);
 
+    m_saveStateTimer.setSingleShot(true);
+    m_saveStateTimer.setInterval(kPlaybackStateSaveDebounceMs);
+    connect(&m_saveStateTimer, &QTimer::timeout, this, [this]() { persistPlaybackState(false); });
+    if (QCoreApplication::instance()) {
+        connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &PlayerController::flushPlaybackState);
+    }
+
     connect(&m_player, &QMediaPlayer::playbackStateChanged, this, [this]() {
         if (!playing()) {
             m_lastListenSamplePosMs = -1;
+            if (!m_restartingForSeek && hasTrack() && m_hasActiveStream
+                && m_lastCheckpointAttemptPosMs != m_positionMs
+                && (m_playbackStateDirty || m_lastPersistedPositionMs != m_positionMs)) {
+                schedulePlaybackStateSave(false);
+            }
         }
         if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
             return;
@@ -121,6 +137,12 @@ PlayerController::PlayerController(
             m_lastListenSamplePosMs = effectivePos;
             maybeSubmitScrobble();
             maybePrefetchNextTrack(effectivePos);
+            const qint64 refPos = (m_lastCheckpointAttemptPosMs >= 0)
+                ? m_lastCheckpointAttemptPosMs
+                : m_lastPersistedPositionMs;
+            if (refPos < 0 || std::abs(effectivePos - refPos) >= kPositionCheckpointIntervalMs) {
+                schedulePlaybackStateSave(false);
+            }
         } else {
             m_lastListenSamplePosMs = -1;
         }
@@ -151,12 +173,7 @@ PlayerController::PlayerController(
         if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
             return;
         }
-        m_seekSettleTimer.stop();
-        m_hasActiveStream = false;
-        m_awaitingMediaLoad = false;
-        m_desiredPlaying = false;
-        m_pendingSeekTargetMs = -1;
-        m_pendingSeekFromMs = -1;
+        clearStreamLifecycle(false);
         m_errorText = err.isEmpty()
             ? QStringLiteral("音频解码或流媒体读取失败")
             : SubsonicClient::sanitizeUrlSecrets(err);
@@ -165,10 +182,12 @@ PlayerController::PlayerController(
 }
 
 PlayerController::~PlayerController() {
+    flushPlaybackState();
     m_restartingForSeek = true;
     m_audioRouteTimer.stop();
     m_mediaDevices.disconnect(this);
     m_seekSettleTimer.stop();
+    m_saveStateTimer.stop();
     cancelPrefetchedCovers();
     m_player.disconnect(this);
     m_player.stop();
@@ -358,6 +377,98 @@ void PlayerController::playShuffledFromModel(TrackListModel* sourceModel) {
     playTrackAtIndex(0);
 }
 
+void PlayerController::applyFetchedQueue(quint64 gen, QVector<TrackItem> tracks, const QString& err) {
+    if (gen != m_queueFetchGeneration) {
+        return;
+    }
+    if (!err.isEmpty()) {
+        m_errorText = err;
+        emit playbackStateChanged();
+        return;
+    }
+    if (tracks.isEmpty()) {
+        return;
+    }
+    m_queue.setItems(std::move(tracks));
+    rebuildShuffleOrder(0);
+    playTrackAtIndex(0);
+}
+
+void PlayerController::stopPlayerQuietly(bool clearSource) {
+    m_restartingForSeek = true;
+    m_player.stop();
+    if (clearSource) {
+        m_player.setSource(QUrl());
+    }
+    m_restartingForSeek = false;
+}
+
+void PlayerController::clearStreamLifecycle(bool resetOffsetAndDeferred) {
+    m_seekSettleTimer.stop();
+    m_hasActiveStream = false;
+    m_awaitingMediaLoad = false;
+    m_desiredPlaying = false;
+    m_pendingSeekTargetMs = -1;
+    m_pendingSeekFromMs = -1;
+    if (resetOffsetAndDeferred) {
+        m_streamOffsetMs = 0;
+        m_deferredSeekMs = -1;
+    }
+}
+
+void PlayerController::applyDeferredSeekIfNeeded() {
+    if (m_deferredSeekMs <= 0) {
+        return;
+    }
+    const qint64 target = m_deferredSeekMs;
+    m_deferredSeekMs = -1;
+    m_pendingSeekFromMs = 0;
+    m_pendingSeekTargetMs = target;
+    m_pendingSeekTimer.restart();
+    if (m_desiredPlaying) {
+        m_seekSettleTimer.start(800);
+    }
+    m_player.setPosition(target);
+}
+
+void PlayerController::refreshStreamFormatForTrack(const TrackItem& track) {
+    m_activeFormat = m_settings ? m_settings->audioFormat() : QStringLiteral("raw");
+    m_activeMaxBitRate = m_settings ? m_settings->maxBitRate() : 0;
+    m_transcodingStream = willServerTranscode(track, m_activeFormat, m_activeMaxBitRate);
+}
+
+void PlayerController::resetTrackPositionState(qint64 posMs) {
+    m_positionMs = posMs;
+    m_lastEmittedProgressMs = posMs;
+    m_lastEmittedSecond = posMs / 1000;
+    m_errorText.clear();
+    m_scrobbleSubmitted = false;
+    m_nowPlayingReported = false;
+    m_listenedMs = 0;
+    m_lastListenSamplePosMs = -1;
+}
+
+void PlayerController::loadTrackSideData(const TrackItem& track, qint64 positionMs) {
+    if (m_lyrics) {
+        m_lyrics->loadForTrack(track.id, track.artist, track.title);
+        m_lyrics->updatePosition(positionMs);
+    }
+    if (m_colorExtractor) {
+        m_colorExtractor->extractForCover(track.coverArtId);
+    }
+    if (m_client && m_similarSongsForTrackId != track.id) {
+        m_similarSongsForTrackId = track.id;
+        const quint64 gen = m_playGeneration;
+        m_similarSongs.clear();
+        QPointer<PlayerController> self(this);
+        m_client->getSimilarSongs2(track.id, 12, [self, gen](QVector<TrackItem> similar, const QString& err) {
+            if (self && gen == self->m_playGeneration && err.isEmpty()) {
+                self->m_similarSongs.setItems(std::move(similar));
+            }
+        });
+    }
+}
+
 void PlayerController::playAlbum(const QString& albumId) {
     if (!m_client || albumId.isEmpty()) {
         return;
@@ -365,20 +476,9 @@ void PlayerController::playAlbum(const QString& albumId) {
     const quint64 gen = ++m_queueFetchGeneration;
     QPointer<PlayerController> self(this);
     m_client->getAlbum(albumId, [self, gen](AlbumItem, QVector<TrackItem> tracks, const QString& err) {
-        if (!self || gen != self->m_queueFetchGeneration) {
-            return;
+        if (self) {
+            self->applyFetchedQueue(gen, std::move(tracks), err);
         }
-        if (!err.isEmpty()) {
-            self->m_errorText = err;
-            emit self->playbackStateChanged();
-            return;
-        }
-        if (tracks.isEmpty()) {
-            return;
-        }
-        self->m_queue.setItems(std::move(tracks));
-        self->rebuildShuffleOrder(0);
-        self->playTrackAtIndex(0);
     });
 }
 
@@ -389,20 +489,9 @@ void PlayerController::playPlaylist(const QString& playlistId) {
     const quint64 gen = ++m_queueFetchGeneration;
     QPointer<PlayerController> self(this);
     m_client->getPlaylist(playlistId, [self, gen](PlaylistItem, QVector<TrackItem> tracks, const QString& err) {
-        if (!self || gen != self->m_queueFetchGeneration) {
-            return;
+        if (self) {
+            self->applyFetchedQueue(gen, std::move(tracks), err);
         }
-        if (!err.isEmpty()) {
-            self->m_errorText = err;
-            emit self->playbackStateChanged();
-            return;
-        }
-        if (tracks.isEmpty()) {
-            return;
-        }
-        self->m_queue.setItems(std::move(tracks));
-        self->rebuildShuffleOrder(0);
-        self->playTrackAtIndex(0);
     });
 }
 
@@ -417,15 +506,14 @@ void PlayerController::playTrackAtIndex(int index) {
     if (index < 0 || index >= m_queue.count()) {
         return;
     }
+    captureActiveSession();
     ++m_playGeneration;
     ++m_queueFetchGeneration;
     cancelPrefetchedCovers();
     m_seekSettleTimer.stop();
     m_currentIndex = index;
     syncShuffleCursor(index);
-    m_positionMs = 0;
-    m_lastEmittedProgressMs = 0;
-    m_lastEmittedSecond = 0;
+    resetTrackPositionState(0);
     m_lastEmittedDurationSec = -1;
     m_mediaDurationMs = 0;
     m_streamOffsetMs = 0;
@@ -433,16 +521,12 @@ void PlayerController::playTrackAtIndex(int index) {
     m_pendingSeekFromMs = -1;
     m_deferredSeekMs = -1;
     m_endedAtTail = false;
-    m_errorText.clear();
-    m_scrobbleSubmitted = false;
-    m_listenedMs = 0;
-    m_lastListenSamplePosMs = -1;
     m_similarSongsForTrackId.clear();
     m_prefetchedForTrackId.clear();
-    m_activeFormat = m_settings ? m_settings->audioFormat() : QStringLiteral("raw");
-    m_activeMaxBitRate = m_settings ? m_settings->maxBitRate() : 0;
-    m_transcodingStream = willServerTranscode(m_queue.items().at(m_currentIndex), m_activeFormat, m_activeMaxBitRate);
+    refreshStreamFormatForTrack(m_queue.items().at(m_currentIndex));
+    m_lastCheckpointAttemptPosMs = -1;
 
+    schedulePlaybackStateSave(true);
     emit trackChanged();
     emit progressChanged();
     emit clockTextChanged();
@@ -455,9 +539,7 @@ void PlayerController::startStreamForCurrent() {
     }
     const TrackItem track = m_queue.items().at(m_currentIndex);
     const QString prevBadge = currentAudioBadge();
-    m_activeFormat = m_settings ? m_settings->audioFormat() : QStringLiteral("raw");
-    m_activeMaxBitRate = m_settings ? m_settings->maxBitRate() : 0;
-    m_transcodingStream = willServerTranscode(track, m_activeFormat, m_activeMaxBitRate);
+    refreshStreamFormatForTrack(track);
     if (currentAudioBadge() != prevBadge) {
         emit trackChanged();
     }
@@ -478,14 +560,7 @@ void PlayerController::startStreamForCurrent() {
     m_errorText.clear();
     const QUrl url = m_client->buildStreamUrl(track.id, m_activeFormat, m_activeMaxBitRate, initialOffsetSec);
     if (url.isEmpty()) {
-        m_seekSettleTimer.stop();
-        m_hasActiveStream = false;
-        m_awaitingMediaLoad = false;
-        m_desiredPlaying = false;
-        m_streamOffsetMs = 0;
-        m_deferredSeekMs = -1;
-        m_pendingSeekTargetMs = -1;
-        m_pendingSeekFromMs = -1;
+        clearStreamLifecycle(true);
         emit playbackStateChanged();
         return;
     }
@@ -516,24 +591,9 @@ void PlayerController::startStreamForCurrent() {
     const auto immediateStatus = m_player.mediaStatus();
     if (immediateStatus == QMediaPlayer::LoadedMedia || immediateStatus == QMediaPlayer::BufferedMedia) {
         m_awaitingMediaLoad = false;
-        if (m_deferredSeekMs > 0) {
-            const qint64 target = m_deferredSeekMs;
-            m_deferredSeekMs = -1;
-            m_pendingSeekFromMs = 0;
-            m_pendingSeekTargetMs = target;
-            m_pendingSeekTimer.restart();
-            m_seekSettleTimer.start(800);
-            m_player.setPosition(target);
-        }
+        applyDeferredSeekIfNeeded();
     } else if (immediateStatus == QMediaPlayer::InvalidMedia) {
-        m_seekSettleTimer.stop();
-        m_hasActiveStream = false;
-        m_awaitingMediaLoad = false;
-        m_desiredPlaying = false;
-        m_streamOffsetMs = 0;
-        m_deferredSeekMs = -1;
-        m_pendingSeekTargetMs = -1;
-        m_pendingSeekFromMs = -1;
+        clearStreamLifecycle(true);
         emit playbackStateChanged();
         return;
     }
@@ -541,26 +601,11 @@ void PlayerController::startStreamForCurrent() {
     m_player.play();
     emit playbackStateChanged();
 
-    if (m_lyrics) {
-        m_lyrics->loadForTrack(track.id, track.artist, track.title);
-        m_lyrics->updatePosition(initialPosMs);
-    }
-    if (m_colorExtractor) {
-        m_colorExtractor->extractForCover(track.coverArtId);
-    }
-
-    if (m_similarSongsForTrackId != track.id) {
-        m_similarSongsForTrackId = track.id;
+    if (!m_nowPlayingReported) {
+        m_nowPlayingReported = true;
         m_client->scrobble(track.id, false);
-        const quint64 gen = m_playGeneration;
-        m_similarSongs.clear();
-        QPointer<PlayerController> self(this);
-        m_client->getSimilarSongs2(track.id, 12, [self, gen](QVector<TrackItem> similar, const QString& err) {
-            if (self && gen == self->m_playGeneration && err.isEmpty()) {
-                self->m_similarSongs.setItems(std::move(similar));
-            }
-        });
     }
+    loadTrackSideData(track, initialPosMs);
 }
 
 void PlayerController::applyStreamFormatChange() {
@@ -579,18 +624,10 @@ void PlayerController::applyStreamFormatChange() {
     m_pendingSeekFromMs = -1;
     m_mediaDurationMs = 0;
     if (!wasPlaying || !m_hasActiveStream) {
-        const TrackItem& track = m_queue.items().at(m_currentIndex);
-        m_activeFormat = nextFmt;
-        m_activeMaxBitRate = nextBr;
-        m_transcodingStream = willServerTranscode(track, m_activeFormat, m_activeMaxBitRate);
+        refreshStreamFormatForTrack(m_queue.items().at(m_currentIndex));
         if (m_hasActiveStream) {
-            m_hasActiveStream = false;
-            m_awaitingMediaLoad = false;
-            m_desiredPlaying = false;
-            m_restartingForSeek = true;
-            m_player.stop();
-            m_player.setSource(QUrl());
-            m_restartingForSeek = false;
+            clearStreamLifecycle(false);
+            stopPlayerQuietly(true);
         }
         m_streamOffsetMs = 0;
         m_deferredSeekMs = resumePos > 0 ? resumePos : -1;
@@ -669,9 +706,11 @@ void PlayerController::togglePlayPause() {
         m_lastEmittedSecond = restartPos / 1000;
         if (m_endedAtTail) {
             m_scrobbleSubmitted = false;
+            m_nowPlayingReported = false;
             m_listenedMs = 0;
             m_lastListenSamplePosMs = -1;
             m_similarSongsForTrackId.clear();
+            schedulePlaybackStateSave(true);
         }
         emit progressChanged();
         emit clockTextChanged();
@@ -682,6 +721,7 @@ void PlayerController::togglePlayPause() {
         m_desiredPlaying = false;
         m_seekSettleTimer.stop();
         m_player.pause();
+        flushPlaybackState();
     } else {
         syncDefaultAudioOutput(false);
         m_desiredPlaying = true;
@@ -806,8 +846,28 @@ void PlayerController::seekMs(qint64 ms) {
     }
     const qint64 clamped = std::clamp<qint64>(ms, 0, totalDur);
     const qint64 previousPos = m_positionMs;
+    const bool hadError = !m_errorText.isEmpty();
     m_lastListenSamplePosMs = clamped;
+    m_lastCheckpointAttemptPosMs = -1;
     m_errorText.clear();
+
+    if (m_endedAtTail || !m_hasActiveStream) {
+        // Keep stopped-stream lifecycle flags honest; apply the requested offset when playback restarts.
+        m_deferredSeekMs = clamped;
+        m_positionMs = clamped;
+        m_lastEmittedProgressMs = clamped;
+        m_lastEmittedSecond = clamped / 1000;
+        if (m_lyrics) {
+            m_lyrics->updatePosition(clamped);
+        }
+        schedulePlaybackStateSave(true);
+        if (hadError) {
+            emit playbackStateChanged();
+        }
+        emit progressChanged();
+        emit clockTextChanged();
+        return;
+    }
 
     if (m_transcodingStream && m_client) {
         const int maxSec = totalDur > 1000 ? static_cast<int>((totalDur - 1000) / 1000) : 0;
@@ -847,21 +907,8 @@ void PlayerController::seekMs(qint64 ms) {
         if (m_lyrics) {
             m_lyrics->updatePosition(m_positionMs);
         }
+        schedulePlaybackStateSave(true);
         emit playbackStateChanged();
-        emit progressChanged();
-        emit clockTextChanged();
-        return;
-    }
-
-    if (m_endedAtTail || !m_hasActiveStream) {
-        // Keep stopped-stream lifecycle flags honest; apply the requested offset when playback restarts.
-        m_deferredSeekMs = clamped;
-        m_positionMs = clamped;
-        m_lastEmittedProgressMs = clamped;
-        m_lastEmittedSecond = clamped / 1000;
-        if (m_lyrics) {
-            m_lyrics->updatePosition(clamped);
-        }
         emit progressChanged();
         emit clockTextChanged();
         return;
@@ -883,6 +930,7 @@ void PlayerController::seekMs(qint64 ms) {
     if (m_lyrics) {
         m_lyrics->updatePosition(clamped);
     }
+    schedulePlaybackStateSave(true);
     emit playbackStateChanged();
     emit progressChanged();
     emit clockTextChanged();
@@ -933,43 +981,159 @@ void PlayerController::cycleRepeat() {
 void PlayerController::syncStarred(const QString& songId, bool starred) {
     const bool updated = m_queue.setStarred(songId, starred);
     m_similarSongs.setStarred(songId, starred);
-    if (updated && currentTrackId() == songId) {
-        emit trackChanged();
+    if (updated) {
+        if (currentTrackId() == songId) {
+            emit trackChanged();
+        }
+        schedulePlaybackStateSave(true);
     }
 }
 
-void PlayerController::resetForDisconnect() {
+void PlayerController::syncStarredSet(const QSet<QString>& starredIds) {
+    const bool prevCurrentStarred = currentStarred();
+    const bool updated = m_queue.syncStarredSet(starredIds);
+    m_similarSongs.syncStarredSet(starredIds);
+    if (updated) {
+        if (currentStarred() != prevCurrentStarred) {
+            emit trackChanged();
+        }
+        schedulePlaybackStateSave(true);
+    }
+}
+
+void PlayerController::captureActiveSession() {
+    if (m_sessionServerUrl.isEmpty() && m_sessionUsername.isEmpty()
+        && m_client && m_client->hasCredentials()) {
+        m_sessionServerUrl = m_client->serverUrl();
+        m_sessionUsername = m_client->username();
+    }
+}
+
+void PlayerController::schedulePlaybackStateSave(bool restartTimer) {
+    if (!m_settings || !hasTrack()) {
+        return;
+    }
+    captureActiveSession();
+    if (m_sessionServerUrl.isEmpty() || m_sessionUsername.isEmpty()) {
+        return;
+    }
+    m_playbackStateDirty = true;
+    if (restartTimer || !m_saveStateTimer.isActive()) {
+        m_saveStateTimer.start();
+    }
+}
+
+void PlayerController::flushPlaybackState() {
+    persistPlaybackState(true);
+}
+
+void PlayerController::persistPlaybackState(bool syncToDisk) {
+    m_saveStateTimer.stop();
+    if (!m_settings || !hasTrack()) {
+        m_playbackStateDirty = false;
+        m_needsDurableSync = false;
+        return;
+    }
+    captureActiveSession();
+    if (m_sessionServerUrl.isEmpty() || m_sessionUsername.isEmpty()) {
+        return;
+    }
+    if (!m_playbackStateDirty && m_lastPersistedPositionMs == m_positionMs
+        && (!syncToDisk || !m_needsDurableSync)) {
+        return;
+    }
+
+    SavedPlaybackState state;
+    state.queue = m_queue.items();
+    state.currentIndex = m_currentIndex;
+    state.positionMs = std::max<qint64>(0, m_positionMs);
+    m_lastCheckpointAttemptPosMs = state.positionMs;
+    if (m_settings->savePlaybackState(m_sessionServerUrl, m_sessionUsername, state, syncToDisk)) {
+        m_playbackStateDirty = false;
+        m_lastPersistedPositionMs = state.positionMs;
+        m_needsDurableSync = !syncToDisk;
+    }
+}
+
+void PlayerController::restoreSavedPlaybackState() {
+    if (!m_client || !m_settings || !m_client->hasCredentials() || hasTrack()) {
+        return;
+    }
+    const QString serverUrl = m_client->serverUrl();
+    const QString username = m_client->username();
+    if (serverUrl.isEmpty() || username.isEmpty()) {
+        return;
+    }
+    if (m_sessionServerUrl == serverUrl && m_sessionUsername == username) {
+        return;
+    }
+    m_sessionServerUrl = serverUrl;
+    m_sessionUsername = username;
+
+    SavedPlaybackState state = m_settings->loadPlaybackState(serverUrl, username);
+    if (!state.isValid()) {
+        return;
+    }
+
     ++m_playGeneration;
     ++m_queueFetchGeneration;
     cancelPrefetchedCovers();
-    m_seekSettleTimer.stop();
-    m_hasActiveStream = false;
-    m_awaitingMediaLoad = false;
-    m_desiredPlaying = false;
+    m_saveStateTimer.stop();
+    clearStreamLifecycle(true);
+    stopPlayerQuietly(true);
+
+    m_queue.setItems(std::move(state.queue));
+    m_currentIndex = state.currentIndex;
+    rebuildShuffleOrder(m_currentIndex);
+
+    const TrackItem track = m_queue.items().at(m_currentIndex);
+    refreshStreamFormatForTrack(track);
+
+    const qint64 restoredPos = std::max<qint64>(0, state.positionMs);
     m_endedAtTail = false;
-    m_deferredSeekMs = -1;
-    m_restartingForSeek = true;
-    m_player.stop();
-    m_player.setSource(QUrl());
-    m_restartingForSeek = false;
+    m_mediaDurationMs = 0;
+    resetTrackPositionState(restoredPos);
+    m_deferredSeekMs = restoredPos > 0 ? restoredPos : -1;
+    m_lastEmittedDurationSec = durationMs() / 1000;
+    m_similarSongsForTrackId.clear();
+    m_prefetchedForTrackId.clear();
+    m_playbackStateDirty = false;
+    m_needsDurableSync = false;
+    m_lastPersistedPositionMs = restoredPos;
+    m_lastCheckpointAttemptPosMs = restoredPos;
+
+    loadTrackSideData(track, restoredPos);
+
+    emit trackChanged();
+    emit progressChanged();
+    emit clockTextChanged();
+    emit playbackStateChanged();
+}
+
+void PlayerController::resetForDisconnect() {
+    flushPlaybackState();
+    m_saveStateTimer.stop();
+    m_sessionServerUrl.clear();
+    m_sessionUsername.clear();
+    m_playbackStateDirty = false;
+    m_needsDurableSync = false;
+    m_lastPersistedPositionMs = -1;
+    m_lastCheckpointAttemptPosMs = -1;
+    ++m_playGeneration;
+    ++m_queueFetchGeneration;
+    cancelPrefetchedCovers();
+    clearStreamLifecycle(true);
+    m_endedAtTail = false;
+    stopPlayerQuietly(true);
     m_queue.clear();
     m_similarSongs.clear();
     m_currentIndex = -1;
-    m_positionMs = 0;
-    m_streamOffsetMs = 0;
-    m_pendingSeekTargetMs = -1;
-    m_pendingSeekFromMs = -1;
+    resetTrackPositionState(0);
     m_transcodingStream = false;
     m_activeFormat.clear();
     m_activeMaxBitRate = 0;
-    m_lastEmittedProgressMs = 0;
-    m_lastEmittedSecond = 0;
     m_lastEmittedDurationSec = -1;
     m_mediaDurationMs = 0;
-    m_errorText.clear();
-    m_scrobbleSubmitted = false;
-    m_listenedMs = 0;
-    m_lastListenSamplePosMs = -1;
     m_similarSongsForTrackId.clear();
     m_prefetchedForTrackId.clear();
     m_shuffleOrder.clear();
@@ -990,24 +1154,9 @@ void PlayerController::resetForDisconnect() {
 void PlayerController::handleMediaStatusChanged(QMediaPlayer::MediaStatus status) {
     if (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) {
         m_awaitingMediaLoad = false;
-        if (m_deferredSeekMs > 0) {
-            const qint64 target = m_deferredSeekMs;
-            m_deferredSeekMs = -1;
-            m_pendingSeekFromMs = 0;
-            m_pendingSeekTargetMs = target;
-            m_pendingSeekTimer.restart();
-            if (m_desiredPlaying) {
-                m_seekSettleTimer.start(800);
-            }
-            m_player.setPosition(target);
-        }
+        applyDeferredSeekIfNeeded();
     } else if (status == QMediaPlayer::InvalidMedia) {
-        m_seekSettleTimer.stop();
-        m_hasActiveStream = false;
-        m_awaitingMediaLoad = false;
-        m_desiredPlaying = false;
-        m_pendingSeekTargetMs = -1;
-        m_pendingSeekFromMs = -1;
+        clearStreamLifecycle(false);
     }
     emit playbackStateChanged();
     if (status == QMediaPlayer::EndOfMedia) {
@@ -1018,26 +1167,15 @@ void PlayerController::handleMediaStatusChanged(QMediaPlayer::MediaStatus status
         if (idx >= 0) {
             playTrackAtIndex(idx);
         } else {
-            m_seekSettleTimer.stop();
-            m_hasActiveStream = false;
-            m_awaitingMediaLoad = false;
-            m_desiredPlaying = false;
+            clearStreamLifecycle(false);
             m_endedAtTail = true;
-            m_restartingForSeek = true;
-            m_player.stop();
-            m_restartingForSeek = false;
+            stopPlayerQuietly(false);
             m_streamOffsetMs = 0;
-            m_positionMs = 0;
-            m_pendingSeekTargetMs = -1;
-            m_pendingSeekFromMs = -1;
-            m_lastEmittedProgressMs = 0;
-            m_lastEmittedSecond = 0;
-            m_scrobbleSubmitted = false;
-            m_listenedMs = 0;
-            m_lastListenSamplePosMs = -1;
+            resetTrackPositionState(0);
             if (m_lyrics) {
                 m_lyrics->updatePosition(0);
             }
+            schedulePlaybackStateSave(true);
             emit playbackStateChanged();
             emit progressChanged();
             emit clockTextChanged();

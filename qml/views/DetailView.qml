@@ -52,9 +52,7 @@ ListView {
                 width: 210
                 height: 210
                 radius: libraryController.detailKind === "artist" ? 105 : Theme.radiusLg
-                source: libraryController.detailCoverId.length > 0
-                    ? ("image://cover/" + encodeURIComponent(libraryController.detailCoverId) + "?size=512")
-                    : ""
+                source: Theme.coverUrl(libraryController.detailCoverId, 512)
                 sourceSizeWidth: 512
                 cacheImage: false
                 fallbackIcon: libraryController.detailKind === "artist" ? "mic" : "disc"
@@ -136,6 +134,7 @@ ListView {
                 Item { width: 1; height: 4 }
 
                 Row {
+                    id: actionRow
                     readonly property bool hasTopTracks: libraryController.detailTracks.count > 0
                     readonly property bool canPlayFallbackAlbum: !hasTopTracks
                         && libraryController.detailKind === "artist"
@@ -148,9 +147,9 @@ ListView {
                         height: 40
                         width: 122
                         radius: 20
-                        opacity: parent.canPlay ? 1.0 : 0.45
-                        color: (parent.canPlay && playAllHover.containsMouse) ? Theme.accentSoft : Theme.accent
-                        scale: (parent.canPlay && playAllHover.pressed) ? 0.94 : 1.0
+                        opacity: actionRow.canPlay ? 1.0 : 0.45
+                        color: (actionRow.canPlay && playAllHover.containsMouse) ? Theme.accentSoft : Theme.accent
+                        scale: (actionRow.canPlay && playAllHover.pressed) ? 0.94 : 1.0
                         Behavior on scale { NumberAnimation { duration: 90 } }
 
                         Row {
@@ -164,12 +163,12 @@ ListView {
                             id: playAllHover
                             anchors.fill: parent
                             hoverEnabled: true
-                            enabled: parent.parent.canPlay
+                            enabled: actionRow.canPlay
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                             onClicked: {
-                                if (parent.parent.hasTopTracks)
+                                if (actionRow.hasTopTracks)
                                     playerController.playFromModel(libraryController.detailTracks, 0)
-                                else if (parent.parent.canPlayFallbackAlbum)
+                                else if (actionRow.canPlayFallbackAlbum)
                                     playerController.playAlbum(libraryController.detailAlbums.albumIdAt(0))
                             }
                         }
@@ -179,11 +178,11 @@ ListView {
                         height: 40
                         width: 112
                         radius: 20
-                        opacity: parent.canPlay ? 1.0 : 0.45
-                        color: (parent.canPlay && shufHover.containsMouse) ? Theme.bgCardHover : Theme.bgElevated
+                        opacity: actionRow.canPlay ? 1.0 : 0.45
+                        color: (actionRow.canPlay && shufHover.containsMouse) ? Theme.bgCardHover : Theme.bgElevated
                         border.width: 1
                         border.color: Theme.borderSubtle
-                        scale: (parent.canPlay && shufHover.pressed) ? 0.94 : 1.0
+                        scale: (actionRow.canPlay && shufHover.pressed) ? 0.94 : 1.0
                         Behavior on scale { NumberAnimation { duration: 90 } }
 
                         Row {
@@ -197,12 +196,12 @@ ListView {
                             id: shufHover
                             anchors.fill: parent
                             hoverEnabled: true
-                            enabled: parent.parent.canPlay
+                            enabled: actionRow.canPlay
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                             onClicked: {
-                                if (parent.parent.hasTopTracks) {
+                                if (actionRow.hasTopTracks) {
                                     playerController.playShuffledFromModel(libraryController.detailTracks)
-                                } else if (parent.parent.canPlayFallbackAlbum) {
+                                } else if (actionRow.canPlayFallbackAlbum) {
                                     const pick = Math.floor(Math.random() * libraryController.detailAlbums.count)
                                     playerController.playAlbum(libraryController.detailAlbums.albumIdAt(pick))
                                 }
@@ -210,37 +209,26 @@ ListView {
                         }
                     }
 
-                    Rectangle {
+                    IconButton {
                         visible: libraryController.detailKind === "album" || libraryController.detailKind === "artist"
                         width: 40
                         height: 40
                         radius: 20
-                        opacity: parent.canStar ? 1.0 : 0.45
-                        color: (parent.canStar && starHover.containsMouse) ? Theme.bgCardHover : Theme.bgElevated
+                        enabled: actionRow.canStar
+                        disabledOpacity: 0.45
+                        bgColor: Theme.bgElevated
+                        hoverColor: Theme.bgCardHover
                         border.width: 1
                         border.color: Theme.borderSubtle
-                        scale: (parent.canStar && starHover.pressed) ? 0.90 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 90 } }
-
-                        Icon {
-                            anchors.centerIn: parent
-                            name: libraryController.detailStarred ? "heart-filled" : "heart"
-                            size: 17
-                            color: libraryController.detailStarred ? Theme.heartColor : Theme.textSecondary
-                        }
-
-                        MouseArea {
-                            id: starHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: parent.parent.canStar
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: {
-                                if (libraryController.detailKind === "album")
-                                    libraryController.toggleStarAlbum(libraryController.detailId)
-                                else if (libraryController.detailKind === "artist")
-                                    libraryController.toggleStarArtist(libraryController.detailId)
-                            }
+                        pressedScale: 0.90
+                        iconName: libraryController.detailStarred ? "heart-filled" : "heart"
+                        iconSize: 17
+                        iconColor: libraryController.detailStarred ? Theme.heartColor : Theme.textSecondary
+                        onClicked: {
+                            if (libraryController.detailKind === "album")
+                                libraryController.toggleStarAlbum(libraryController.detailId)
+                            else if (libraryController.detailKind === "artist")
+                                libraryController.toggleStarArtist(libraryController.detailId)
                         }
                     }
                 }
@@ -307,46 +295,17 @@ ListView {
         }
     }
 
-    delegate: Item {
-        id: detailTrackItem
-        required property int index
-        required property string trackId
-        required property string title
-        required property string artist
-        required property string artistId
-        required property string album
-        required property string albumId
-        required property string coverArtId
-        required property string durationText
-        required property int trackNumber
-        required property string audioBadge
-        required property bool starred
-
+    delegate: TrackRow {
+        id: detailRow
         width: root.width - 56
-        height: 56
+        useTrackNumber: libraryController.detailKind === "album"
+        showCover: libraryController.detailKind !== "album"
+        showAlbum: libraryController.detailKind !== "album"
 
-        TrackRow {
-            anchors.fill: parent
-            rowIndex: detailTrackItem.index
-            trackId: detailTrackItem.trackId
-            title: detailTrackItem.title
-            artist: detailTrackItem.artist
-            artistId: detailTrackItem.artistId
-            album: detailTrackItem.album
-            albumId: detailTrackItem.albumId
-            coverArtId: detailTrackItem.coverArtId
-            durationText: detailTrackItem.durationText
-            trackNumber: libraryController.detailKind === "album" ? detailTrackItem.trackNumber : (detailTrackItem.index + 1)
-            audioBadge: detailTrackItem.audioBadge
-            starred: detailTrackItem.starred
-            showCover: libraryController.detailKind !== "album"
-            showAlbum: libraryController.detailKind !== "album"
-
-            onPlayRequested: playerController.playFromModel(libraryController.detailTracks, detailTrackItem.index)
-            onStarRequested: libraryController.toggleStarSong(detailTrackItem.trackId)
-            onAlbumClicked: root.openAlbumRequested(detailTrackItem.albumId)
-            onArtistClicked: root.openArtistRequested(detailTrackItem.artistId)
-        }
+        onPlayRequested: playerController.playFromModel(libraryController.detailTracks, detailRow.index)
+        onStarRequested: libraryController.toggleStarSong(detailRow.trackId)
+        onAlbumClicked: root.openAlbumRequested(detailRow.albumId)
+        onArtistClicked: root.openArtistRequested(detailRow.artistId)
     }
 
     footer: Column {

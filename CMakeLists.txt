@@ -56,14 +56,17 @@ set(QML_FILES
     qml/Theme.qml
     qml/Main.qml
     qml/components/Icon.qml
+    qml/components/IconButton.qml
     qml/components/RoundedImage.qml
     qml/components/AppleLyricsView.qml
     qml/components/AppTextField.qml
+    qml/components/BounceHighlight.qml
     qml/components/FastWheelScroll.qml
     qml/components/SegmentedTabs.qml
     qml/components/Sidebar.qml
     qml/components/TopBar.qml
     qml/components/WindowControls.qml
+    qml/components/WindowDragArea.qml
     qml/components/PlayerDock.qml
     qml/components/AlbumCard.qml
     qml/components/TrackRow.qml
@@ -180,8 +183,12 @@ if(BUILD_TESTING)
         src/core/SubsonicClient.cpp
         src/core/CoverImageProvider.h
         src/core/CoverImageProvider.cpp
+        src/core/CoverColorExtractor.h
+        src/core/CoverColorExtractor.cpp
         src/core/LyricsController.h
         src/core/LyricsController.cpp
+        src/core/PlayerController.h
+        src/core/PlayerController.cpp
     )
     target_include_directories(sona-core-tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -195,6 +202,7 @@ if(BUILD_TESTING)
         Qt6::Qml
         Qt6::Quick
         Qt6::Network
+        Qt6::Multimedia
         Qt6::Concurrent
         Qt6::Test
     )

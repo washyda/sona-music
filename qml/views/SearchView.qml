@@ -140,9 +140,7 @@ Flickable {
                                 width: 46
                                 height: 46
                                 radius: 23
-                                source: artCard.coverArtId.length > 0
-                                    ? ("image://cover/" + encodeURIComponent(artCard.coverArtId) + "?size=128")
-                                    : ""
+                                source: Theme.coverUrl(artCard.coverArtId, 128)
                                 sourceSizeWidth: 128
                                 fallbackText: artCard.initial
                                 borderWidth: 1
@@ -252,41 +250,14 @@ Flickable {
             Repeater {
                 model: libraryController.searchSongs
 
-                delegate: Item {
-                    required property int index
-                    required property string trackId
-                    required property string title
-                    required property string artist
-                    required property string artistId
-                    required property string album
-                    required property string albumId
-                    required property string coverArtId
-                    required property string durationText
-                    required property string audioBadge
-                    required property bool starred
-
+                delegate: TrackRow {
+                    id: searchRow
                     width: parent.width
-                    height: 56
 
-                    TrackRow {
-                        anchors.fill: parent
-                        rowIndex: parent.index
-                        trackId: parent.trackId
-                        title: parent.title
-                        artist: parent.artist
-                        artistId: parent.artistId
-                        album: parent.album
-                        albumId: parent.albumId
-                        coverArtId: parent.coverArtId
-                        durationText: parent.durationText
-                        audioBadge: parent.audioBadge
-                        starred: parent.starred
-
-                        onPlayRequested: playerController.playFromModel(libraryController.searchSongs, parent.index)
-                        onStarRequested: libraryController.toggleStarSong(parent.trackId)
-                        onAlbumClicked: root.openAlbumRequested(parent.albumId)
-                        onArtistClicked: root.openArtistRequested(parent.artistId)
-                    }
+                    onPlayRequested: playerController.playFromModel(libraryController.searchSongs, searchRow.index)
+                    onStarRequested: libraryController.toggleStarSong(searchRow.trackId)
+                    onAlbumClicked: root.openAlbumRequested(searchRow.albumId)
+                    onArtistClicked: root.openArtistRequested(searchRow.artistId)
                 }
             }
         }

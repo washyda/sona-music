@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Window
 import YesPlayMusic
 
 Rectangle {
@@ -39,37 +38,8 @@ Rectangle {
     color: Theme.bgBase
 
     // Drag empty top bar area to move frameless window; double-click to maximize/restore
-    MouseArea {
+    WindowDragArea {
         anchors.fill: parent
-        acceptedButtons: Qt.LeftButton
-        property real pressX: 0
-        property real pressY: 0
-        property bool moveStarted: false
-
-        onPressed: function(mouse) {
-            pressX = mouse.x
-            pressY = mouse.y
-            moveStarted = false
-        }
-        onPositionChanged: function(mouse) {
-            if (!pressed || moveStarted || !Window.window)
-                return
-            if (Math.abs(mouse.x - pressX) >= 3 || Math.abs(mouse.y - pressY) >= 3) {
-                moveStarted = true
-                Window.window.startSystemMove()
-            }
-        }
-        onReleased: moveStarted = false
-        onCanceled: moveStarted = false
-        onDoubleClicked: {
-            const w = Window.window
-            if (!w)
-                return
-            if (w.visibility === Window.Maximized || w.visibility === Window.FullScreen)
-                w.showNormal()
-            else
-                w.showMaximized()
-        }
     }
 
     Rectangle {
@@ -103,60 +73,24 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
 
-            Rectangle {
-                width: 32
-                height: 32
-                radius: 10
-                color: backHover.containsMouse && root.canGoBack ? Theme.bgCardHover : Theme.bgElevated
-                opacity: root.canGoBack ? 1.0 : 0.42
-                scale: backHover.pressed && root.canGoBack ? 0.92 : 1.0
-
-                Behavior on color { ColorAnimation { duration: 120 } }
-                Behavior on scale { NumberAnimation { duration: 90 } }
-
-                Icon {
-                    anchors.centerIn: parent
-                    name: "chevron-left"
-                    size: 16
-                    color: Theme.textPrimary
-                }
-
-                MouseArea {
-                    id: backHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    enabled: root.canGoBack
-                    cursorShape: root.canGoBack ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: root.backRequested()
-                }
+            IconButton {
+                enabled: root.canGoBack
+                bgColor: Theme.bgElevated
+                hoverColor: Theme.bgCardHover
+                pressedScale: 0.92
+                animateColor: true
+                iconName: "chevron-left"
+                onClicked: root.backRequested()
             }
 
-            Rectangle {
-                width: 32
-                height: 32
-                radius: 10
-                color: fwdHover.containsMouse && root.canGoForward ? Theme.bgCardHover : Theme.bgElevated
-                opacity: root.canGoForward ? 1.0 : 0.42
-                scale: fwdHover.pressed && root.canGoForward ? 0.92 : 1.0
-
-                Behavior on color { ColorAnimation { duration: 120 } }
-                Behavior on scale { NumberAnimation { duration: 90 } }
-
-                Icon {
-                    anchors.centerIn: parent
-                    name: "chevron-right"
-                    size: 16
-                    color: Theme.textPrimary
-                }
-
-                MouseArea {
-                    id: fwdHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    enabled: root.canGoForward
-                    cursorShape: root.canGoForward ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: root.forwardRequested()
-                }
+            IconButton {
+                enabled: root.canGoForward
+                bgColor: Theme.bgElevated
+                hoverColor: Theme.bgCardHover
+                pressedScale: 0.92
+                animateColor: true
+                iconName: "chevron-right"
+                onClicked: root.forwardRequested()
             }
         }
 

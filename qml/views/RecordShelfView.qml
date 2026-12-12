@@ -77,6 +77,61 @@ Item {
         ? libraryController.starredArtists
         : libraryController.artists
 
+    component ListStateFooter: Item {
+        id: footerRoot
+        property bool isEmpty: false
+        property bool loading: false
+        property string errorText: ""
+        property bool showActionButton: false
+        property string loadMoreText: ""
+        property string retryText: ""
+        property string loadingText: ""
+        property string emptyText: ""
+        property int idleHeight: 16
+
+        signal actionClicked()
+
+        height: showActionButton ? 68 : (isEmpty ? 84 : idleHeight)
+
+        Rectangle {
+            visible: footerRoot.showActionButton
+            anchors.centerIn: parent
+            width: 196
+            height: 38
+            radius: 19
+            color: actionHover.containsMouse ? Theme.accentSoft : Theme.accentBg
+            border.width: 1
+            border.color: footerRoot.errorText.length > 0 ? Theme.dangerColor : Theme.accentBorder
+
+            Text {
+                anchors.centerIn: parent
+                text: footerRoot.loading
+                    ? "正在加载..."
+                    : (footerRoot.errorText.length > 0 ? footerRoot.retryText : footerRoot.loadMoreText)
+                color: footerRoot.errorText.length > 0 ? Theme.dangerColor : Theme.accent
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+
+            MouseArea {
+                id: actionHover
+                anchors.fill: parent
+                hoverEnabled: true
+                enabled: !footerRoot.loading
+                cursorShape: Qt.PointingHandCursor
+                onClicked: footerRoot.actionClicked()
+            }
+        }
+
+        Text {
+            visible: footerRoot.isEmpty && !footerRoot.showActionButton
+            anchors.centerIn: parent
+            text: footerRoot.loading ? footerRoot.loadingText : footerRoot.emptyText
+            color: Theme.textSecondary
+            font.pixelSize: 13
+        }
+    }
+
     Column {
         anchors.fill: parent
         anchors.margins: 28
@@ -596,9 +651,7 @@ Item {
                                         RoundedImage {
                                             anchors.fill: parent
                                             radius: 10
-                                            source: vinylSleeve.coverArtId.length > 0
-                                                ? ("image://cover/" + encodeURIComponent(vinylSleeve.coverArtId) + "?size=320")
-                                                : ""
+                                            source: Theme.coverUrl(vinylSleeve.coverArtId, 320)
                                             sourceSizeWidth: 320
                                             fallbackIcon: "disc"
                                             fallbackIconSize: 38
@@ -674,63 +727,25 @@ Item {
                             }
                         }
 
-                        footer: Item {
-                            readonly property bool isEmpty: root.activeAlbumModel.count === 0
-                            readonly property bool activeLoading: root.favoritesMode ? libraryController.starredLoading : libraryController.loadingMoreAlbums
-                            readonly property string activeError: root.favoritesMode ? libraryController.starredError : libraryController.albumsError
-                            readonly property bool showButton: root.favoritesMode
-                                ? (isEmpty && activeError.length > 0)
-                                : (activeError.length > 0 || (!isEmpty && libraryController.hasMoreAlbums))
+                        footer: ListStateFooter {
                             width: shelfRowsList.width
-                            height: showButton ? 68 : (isEmpty ? 84 : 16)
-
-                            Rectangle {
-                                visible: parent.showButton
-                                anchors.centerIn: parent
-                                width: 196
-                                height: 38
-                                radius: 19
-                                color: moreSpineHover.containsMouse ? Theme.accentSoft : Theme.accentBg
-                                border.width: 1
-                                border.color: parent.activeError.length > 0 ? Theme.dangerColor : Theme.accentBorder
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: parent.parent.activeLoading
-                                        ? "正在加载..."
-                                        : (parent.parent.activeError.length > 0
-                                            ? (root.favoritesMode ? "收藏加载失败，点击重试" : "加载失败，点击重试")
-                                            : "加载更多唱片")
-                                    color: parent.parent.activeError.length > 0 ? Theme.dangerColor : Theme.accent
-                                    font.pixelSize: 13
-                                    font.weight: Font.DemiBold
-                                }
-
-                                MouseArea {
-                                    id: moreSpineHover
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: !parent.parent.activeLoading
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (root.favoritesMode)
-                                            libraryController.ensureStarredLoaded()
-                                        else
-                                            libraryController.loadMoreAlbums()
-                                    }
-                                }
-                            }
-
-                            Text {
-                                visible: parent.isEmpty && !parent.showButton
-                                anchors.centerIn: parent
-                                text: parent.activeLoading
-                                    ? (root.favoritesMode ? "正在加载收藏..." : "正在加载专辑...")
-                                    : (root.favoritesMode
-                                        ? "暂无收藏的专辑"
-                                        : (libraryController.activeGenre.length > 0 ? "该曲风下暂无专辑" : "曲库暂无专辑"))
-                                color: Theme.textSecondary
-                                font.pixelSize: 13
+                            isEmpty: root.activeAlbumModel.count === 0
+                            loading: root.favoritesMode ? libraryController.starredLoading : libraryController.loadingMoreAlbums
+                            errorText: root.favoritesMode ? libraryController.starredError : libraryController.albumsError
+                            showActionButton: root.favoritesMode
+                                ? (isEmpty && errorText.length > 0)
+                                : (errorText.length > 0 || (!isEmpty && libraryController.hasMoreAlbums))
+                            loadMoreText: "加载更多唱片"
+                            retryText: root.favoritesMode ? "收藏加载失败，点击重试" : "加载失败，点击重试"
+                            loadingText: root.favoritesMode ? "正在加载收藏..." : "正在加载专辑..."
+                            emptyText: root.favoritesMode
+                                ? "暂无收藏的专辑"
+                                : (libraryController.activeGenre.length > 0 ? "该曲风下暂无专辑" : "曲库暂无专辑")
+                            onActionClicked: {
+                                if (root.favoritesMode)
+                                    libraryController.ensureStarredLoaded()
+                                else
+                                    libraryController.loadMoreAlbums()
                             }
                         }
                     }
@@ -790,63 +805,26 @@ Item {
                     }
                 }
 
-                footer: Item {
-                    readonly property bool isEmpty: albumGrid.count === 0
-                    readonly property bool activeLoading: root.favoritesMode ? libraryController.starredLoading : libraryController.loadingMoreAlbums
-                    readonly property string activeError: root.favoritesMode ? libraryController.starredError : libraryController.albumsError
-                    readonly property bool showButton: root.favoritesMode
-                        ? (isEmpty && activeError.length > 0)
-                        : (activeError.length > 0 || (!isEmpty && libraryController.hasMoreAlbums))
+                footer: ListStateFooter {
                     width: albumGrid.width
-                    height: showButton ? 68 : (isEmpty ? 84 : 20)
-
-                    Rectangle {
-                        visible: parent.showButton
-                        anchors.centerIn: parent
-                        width: 196
-                        height: 38
-                        radius: 19
-                        color: moreGridHover.containsMouse ? Theme.accentSoft : Theme.accentBg
-                        border.width: 1
-                        border.color: parent.activeError.length > 0 ? Theme.dangerColor : Theme.accentBorder
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: parent.parent.activeLoading
-                                ? "正在加载..."
-                                : (parent.parent.activeError.length > 0
-                                    ? (root.favoritesMode ? "收藏加载失败，点击重试" : "加载失败，点击重试")
-                                    : "加载更多专辑")
-                            color: parent.parent.activeError.length > 0 ? Theme.dangerColor : Theme.accent
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                        }
-
-                        MouseArea {
-                            id: moreGridHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: !parent.parent.activeLoading
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (root.favoritesMode)
-                                    libraryController.ensureStarredLoaded()
-                                else
-                                    libraryController.loadMoreAlbums()
-                            }
-                        }
-                    }
-
-                    Text {
-                        visible: parent.isEmpty && !parent.showButton
-                        anchors.centerIn: parent
-                        text: parent.activeLoading
-                            ? (root.favoritesMode ? "正在加载收藏..." : "正在加载专辑...")
-                            : (root.favoritesMode
-                                ? "暂无收藏的专辑"
-                                : (libraryController.activeGenre.length > 0 ? "该曲风下暂无专辑" : "曲库暂无专辑"))
-                        color: Theme.textSecondary
-                        font.pixelSize: 13
+                    isEmpty: albumGrid.count === 0
+                    loading: root.favoritesMode ? libraryController.starredLoading : libraryController.loadingMoreAlbums
+                    errorText: root.favoritesMode ? libraryController.starredError : libraryController.albumsError
+                    showActionButton: root.favoritesMode
+                        ? (isEmpty && errorText.length > 0)
+                        : (errorText.length > 0 || (!isEmpty && libraryController.hasMoreAlbums))
+                    loadMoreText: "加载更多专辑"
+                    retryText: root.favoritesMode ? "收藏加载失败，点击重试" : "加载失败，点击重试"
+                    loadingText: root.favoritesMode ? "正在加载收藏..." : "正在加载专辑..."
+                    emptyText: root.favoritesMode
+                        ? "暂无收藏的专辑"
+                        : (libraryController.activeGenre.length > 0 ? "该曲风下暂无专辑" : "曲库暂无专辑")
+                    idleHeight: 20
+                    onActionClicked: {
+                        if (root.favoritesMode)
+                            libraryController.ensureStarredLoaded()
+                        else
+                            libraryController.loadMoreAlbums()
                     }
                 }
             }
@@ -881,100 +859,35 @@ Item {
                     }
                 }
 
-                footer: Item {
-                    readonly property bool isEmpty: songTimelineList.count === 0
-                    readonly property bool activeLoading: root.favoritesMode ? libraryController.starredLoading : libraryController.loadingMoreSongs
-                    readonly property string activeError: root.favoritesMode ? libraryController.starredError : libraryController.songsError
-                    readonly property bool showButton: root.favoritesMode
-                        ? (isEmpty && activeError.length > 0)
-                        : (activeError.length > 0 || (!isEmpty && libraryController.hasMoreSongs))
+                footer: ListStateFooter {
                     width: songTimelineList.width
-                    height: showButton ? 68 : (isEmpty ? 84 : 20)
-
-                    Rectangle {
-                        visible: parent.showButton
-                        anchors.centerIn: parent
-                        width: 196
-                        height: 38
-                        radius: 19
-                        color: moreSongsHover.containsMouse ? Theme.accentSoft : Theme.accentBg
-                        border.width: 1
-                        border.color: parent.activeError.length > 0 ? Theme.dangerColor : Theme.accentBorder
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: parent.parent.activeLoading
-                                ? "正在加载..."
-                                : (parent.parent.activeError.length > 0
-                                    ? (root.favoritesMode ? "收藏加载失败，点击重试" : "加载失败，点击重试")
-                                    : "加载更多歌曲")
-                            color: parent.parent.activeError.length > 0 ? Theme.dangerColor : Theme.accent
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                        }
-
-                        MouseArea {
-                            id: moreSongsHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: !parent.parent.activeLoading
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (root.favoritesMode)
-                                    libraryController.ensureStarredLoaded()
-                                else
-                                    libraryController.loadMoreSongs()
-                            }
-                        }
-                    }
-
-                    Text {
-                        visible: parent.isEmpty && !parent.showButton
-                        anchors.centerIn: parent
-                        text: parent.activeLoading
-                            ? (root.favoritesMode ? "正在加载收藏..." : "正在加载歌曲...")
-                            : (root.favoritesMode ? "暂无收藏的歌曲" : "曲库暂无歌曲")
-                        color: Theme.textSecondary
-                        font.pixelSize: 13
+                    isEmpty: songTimelineList.count === 0
+                    loading: root.favoritesMode ? libraryController.starredLoading : libraryController.loadingMoreSongs
+                    errorText: root.favoritesMode ? libraryController.starredError : libraryController.songsError
+                    showActionButton: root.favoritesMode
+                        ? (isEmpty && errorText.length > 0)
+                        : (errorText.length > 0 || (!isEmpty && libraryController.hasMoreSongs))
+                    loadMoreText: "加载更多歌曲"
+                    retryText: root.favoritesMode ? "收藏加载失败，点击重试" : "加载失败，点击重试"
+                    loadingText: root.favoritesMode ? "正在加载收藏..." : "正在加载歌曲..."
+                    emptyText: root.favoritesMode ? "暂无收藏的歌曲" : "曲库暂无歌曲"
+                    idleHeight: 20
+                    onActionClicked: {
+                        if (root.favoritesMode)
+                            libraryController.ensureStarredLoaded()
+                        else
+                            libraryController.loadMoreSongs()
                     }
                 }
 
-                delegate: Item {
-                    id: tlItem
-                    required property int index
-                    required property string trackId
-                    required property string title
-                    required property string artist
-                    required property string artistId
-                    required property string album
-                    required property string albumId
-                    required property string coverArtId
-                    required property string durationText
-                    required property string audioBadge
-                    required property bool starred
-
+                delegate: TrackRow {
+                    id: tlRow
                     width: songTimelineList.width - 8
-                    height: 56
 
-                    TrackRow {
-                        anchors.fill: parent
-                        rowIndex: tlItem.index
-                        trackId: tlItem.trackId
-                        title: tlItem.title
-                        artist: tlItem.artist
-                        artistId: tlItem.artistId
-                        album: tlItem.album
-                        albumId: tlItem.albumId
-                        coverArtId: tlItem.coverArtId
-                        durationText: tlItem.durationText
-                        audioBadge: tlItem.audioBadge
-                        starred: tlItem.starred
-
-                        onPlayRequested: playerController.playFromModel(root.activeSongModel, tlItem.index)
-                        onStarRequested: libraryController.toggleStarSong(tlItem.trackId)
-                        onAlbumClicked: root.openAlbumRequested(tlItem.albumId)
-                        onArtistClicked: if (tlItem.artistId) root.openArtistRequested(tlItem.artistId)
-                    }
+                    onPlayRequested: playerController.playFromModel(root.activeSongModel, tlRow.index)
+                    onStarRequested: libraryController.toggleStarSong(tlRow.trackId)
+                    onAlbumClicked: root.openAlbumRequested(tlRow.albumId)
+                    onArtistClicked: if (tlRow.artistId) root.openArtistRequested(tlRow.artistId)
                 }
             }
         }
@@ -1024,9 +937,7 @@ Item {
                             width: artistCell.diameter
                             height: artistCell.diameter
                             radius: artistCell.diameter / 2
-                            source: artistCell.coverArtId.length > 0
-                                ? ("image://cover/" + encodeURIComponent(artistCell.coverArtId) + "?size=320")
-                                : ""
+                            source: Theme.coverUrl(artistCell.coverArtId, 320)
                             sourceSizeWidth: 320
                             fallbackText: artistCell.initial
                             bgColor: Theme.bgCard
@@ -1067,53 +978,20 @@ Item {
                     }
                 }
 
-                footer: Item {
-                    readonly property bool activeLoading: root.favoritesMode ? libraryController.starredLoading : libraryController.artistsLoading
-                    readonly property string activeError: root.favoritesMode ? libraryController.starredError : libraryController.artistsError
+                footer: ListStateFooter {
                     width: artistGrid.width
-                    height: artistGrid.count === 0 ? 84 : 16
-
-                    Rectangle {
-                        visible: artistGrid.count === 0 && parent.activeError.length > 0
-                        anchors.centerIn: parent
-                        width: 196
-                        height: 38
-                        radius: 19
-                        color: retryArtistsHover.containsMouse ? Theme.accentSoft : Theme.accentBg
-                        border.width: 1
-                        border.color: Theme.dangerColor
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: root.favoritesMode ? "收藏加载失败，点击重试" : "艺术家加载失败，点击重试"
-                            color: Theme.dangerColor
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                        }
-
-                        MouseArea {
-                            id: retryArtistsHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: !parent.parent.activeLoading
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (root.favoritesMode)
-                                    libraryController.ensureStarredLoaded()
-                                else
-                                    libraryController.ensureArtistsLoaded()
-                            }
-                        }
-                    }
-
-                    Text {
-                        visible: artistGrid.count === 0 && parent.activeError.length === 0
-                        anchors.centerIn: parent
-                        text: parent.activeLoading
-                            ? (root.favoritesMode ? "正在加载收藏..." : "正在加载艺术家...")
-                            : (root.favoritesMode ? "暂无收藏的艺术家" : "曲库暂无艺术家")
-                        color: Theme.textSecondary
-                        font.pixelSize: 13
+                    isEmpty: artistGrid.count === 0
+                    loading: root.favoritesMode ? libraryController.starredLoading : libraryController.artistsLoading
+                    errorText: root.favoritesMode ? libraryController.starredError : libraryController.artistsError
+                    showActionButton: isEmpty && errorText.length > 0
+                    retryText: root.favoritesMode ? "收藏加载失败，点击重试" : "艺术家加载失败，点击重试"
+                    loadingText: root.favoritesMode ? "正在加载收藏..." : "正在加载艺术家..."
+                    emptyText: root.favoritesMode ? "暂无收藏的艺术家" : "曲库暂无艺术家"
+                    onActionClicked: {
+                        if (root.favoritesMode)
+                            libraryController.ensureStarredLoaded()
+                        else
+                            libraryController.ensureArtistsLoaded()
                     }
                 }
             }
@@ -1169,45 +1047,16 @@ Item {
                     }
                 }
 
-                footer: Item {
+                footer: ListStateFooter {
                     width: playlistGrid.width
-                    height: playlistGrid.count === 0 ? 84 : 16
-
-                    Rectangle {
-                        visible: playlistGrid.count === 0 && libraryController.playlistsError.length > 0
-                        anchors.centerIn: parent
-                        width: 196
-                        height: 38
-                        radius: 19
-                        color: retryPlaylistsHover.containsMouse ? Theme.accentSoft : Theme.accentBg
-                        border.width: 1
-                        border.color: Theme.dangerColor
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "歌单加载失败，点击重试"
-                            color: Theme.dangerColor
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                        }
-
-                        MouseArea {
-                            id: retryPlaylistsHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: !libraryController.playlistsLoading
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: libraryController.ensurePlaylistsLoaded()
-                        }
-                    }
-
-                    Text {
-                        visible: playlistGrid.count === 0 && libraryController.playlistsError.length === 0
-                        anchors.centerIn: parent
-                        text: libraryController.playlistsLoading ? "正在加载歌单..." : "暂无 Navidrome 歌单"
-                        color: Theme.textSecondary
-                        font.pixelSize: 13
-                    }
+                    isEmpty: playlistGrid.count === 0
+                    loading: libraryController.playlistsLoading
+                    errorText: libraryController.playlistsError
+                    showActionButton: isEmpty && errorText.length > 0
+                    retryText: "歌单加载失败，点击重试"
+                    loadingText: "正在加载歌单..."
+                    emptyText: "暂无 Navidrome 歌单"
+                    onActionClicked: libraryController.ensurePlaylistsLoaded()
                 }
             }
         }

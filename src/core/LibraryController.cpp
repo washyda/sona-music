@@ -2,11 +2,32 @@
 #include "SettingsStore.h"
 #include "SubsonicClient.h"
 
+#include <initializer_list>
+
 namespace {
 constexpr int kHomeShelfSize = 18;
 constexpr int kAlbumPageSize = 60;
 constexpr int kSongPageSize = 120;
 constexpr int kSearchDebounceMs = 260;
+
+template <typename Model>
+std::optional<bool> lookupStarredInModels(std::initializer_list<const Model*> models, const QString& id) {
+    for (const Model* model : models) {
+        for (const auto& item : model->items()) {
+            if (item.id == id) {
+                return item.starred;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+template <typename Model>
+void propagateStarToModels(std::initializer_list<Model*> models, const QString& id, bool starred) {
+    for (Model* model : models) {
+        model->setStarred(id, starred);
+    }
+}
 }  // namespace
 
 LibraryController::LibraryController(SubsonicClient* client, SettingsStore* settings, QObject* parent)
@@ -259,28 +280,13 @@ void LibraryController::refreshRandomSongs() {
 }
 
 void LibraryController::ensureArtistsLoaded() {
-    if (!m_connected || !m_client || m_artistsLoaded || m_artistsLoading) {
-        return;
-    }
-    m_artistsLoading = true;
-    m_artistsError.clear();
-    emit artistsStateChanged();
-    const quint64 gen = m_sessionGeneration;
-    QPointer<LibraryController> self(this);
-    m_client->getArtists([self, gen](QVector<ArtistItem> items, const QString& err) {
-        if (!self || gen != self->m_sessionGeneration) {
-            return;
-        }
-        self->m_artistsLoading = false;
-        if (err.isEmpty()) {
-            self->m_artistsLoaded = true;
-            self->m_artistsError.clear();
-            self->m_artists.setItems(std::move(items));
-        } else {
-            self->m_artistsError = err;
-        }
-        emit self->artistsStateChanged();
-    });
+    loadCollectionOnce(
+        m_artistsLoaded,
+        m_artistsLoading,
+        m_artistsError,
+        m_artists,
+        &LibraryController::artistsStateChanged,
+        [this](auto cb) { m_client->getArtists(std::move(cb)); });
 }
 
 void LibraryController::ensureAllSongsLoaded() {
@@ -330,28 +336,13 @@ void LibraryController::loadMoreSongs() {
 }
 
 void LibraryController::ensureGenresLoaded() {
-    if (!m_connected || !m_client || m_genresLoaded || m_genresLoading) {
-        return;
-    }
-    m_genresLoading = true;
-    m_genresError.clear();
-    emit genresStateChanged();
-    const quint64 gen = m_sessionGeneration;
-    QPointer<LibraryController> self(this);
-    m_client->getGenres([self, gen](QVector<GenreItem> genres, const QString& err) {
-        if (!self || gen != self->m_sessionGeneration) {
-            return;
-        }
-        self->m_genresLoading = false;
-        if (err.isEmpty()) {
-            self->m_genresLoaded = true;
-            self->m_genresError.clear();
-            self->m_genres.setItems(std::move(genres));
-        } else {
-            self->m_genresError = err;
-        }
-        emit self->genresStateChanged();
-    });
+    loadCollectionOnce(
+        m_genresLoaded,
+        m_genresLoading,
+        m_genresError,
+        m_genres,
+        &LibraryController::genresStateChanged,
+        [this](auto cb) { m_client->getGenres(std::move(cb)); });
 }
 
 void LibraryController::ensureStarredLoaded() {
@@ -387,36 +378,36 @@ void LibraryController::refreshStarred() {
         self->m_starredArtists.setItems(std::move(artists));
         self->m_starredAlbums.setItems(std::move(albums));
         self->m_starredSongs.setItems(std::move(songs));
+        QSet<QString> starredSongIds;
+        starredSongIds.reserve(self->m_starredSongs.count());
+        for (const auto& item : self->m_starredSongs.items()) {
+            if (item.starred && !item.id.isEmpty()) {
+                starredSongIds.insert(item.id);
+            }
+        }
         for (const auto& op : std::as_const(self->m_pendingStarOps)) {
+            if (op.kind == QLatin1String("song")) {
+                if (op.desiredStarred) {
+                    starredSongIds.insert(op.id);
+                } else {
+                    starredSongIds.remove(op.id);
+                }
+            }
             self->applyStarLocally(op.kind, op.id, op.desiredStarred);
         }
+        emit self->starredSongsSynced(starredSongIds);
         emit self->starredStateChanged();
     });
 }
 
 void LibraryController::ensurePlaylistsLoaded() {
-    if (!m_connected || !m_client || m_playlistsLoaded || m_playlistsLoading) {
-        return;
-    }
-    m_playlistsLoading = true;
-    m_playlistsError.clear();
-    emit playlistsStateChanged();
-    const quint64 gen = m_sessionGeneration;
-    QPointer<LibraryController> self(this);
-    m_client->getPlaylists([self, gen](QVector<PlaylistItem> list, const QString& err) {
-        if (!self || gen != self->m_sessionGeneration) {
-            return;
-        }
-        self->m_playlistsLoading = false;
-        if (err.isEmpty()) {
-            self->m_playlistsLoaded = true;
-            self->m_playlistsError.clear();
-            self->m_playlists.setItems(std::move(list));
-        } else {
-            self->m_playlistsError = err;
-        }
-        emit self->playlistsStateChanged();
-    });
+    loadCollectionOnce(
+        m_playlistsLoaded,
+        m_playlistsLoading,
+        m_playlistsError,
+        m_playlists,
+        &LibraryController::playlistsStateChanged,
+        [this](auto cb) { m_client->getPlaylists(std::move(cb)); });
 }
 
 void LibraryController::setAlbumSortMode(const QString& mode) {
@@ -508,16 +499,11 @@ void LibraryController::loadMoreAlbums() {
     });
 }
 
-void LibraryController::openAlbum(const QString& albumId) {
-    if (!m_connected || !m_client || albumId.isEmpty()) {
-        return;
-    }
-    const quint64 sessionGen = m_sessionGeneration;
+quint64 LibraryController::beginDetailLoad(const QString& kind, const QString& id, const QString& loadingTitle) {
     const quint64 detailGen = ++m_detailGeneration;
-
-    m_detailKind = QStringLiteral("album");
-    m_detailId = albumId;
-    m_detailTitle = QStringLiteral("加载专辑…");
+    m_detailKind = kind;
+    m_detailId = id;
+    m_detailTitle = loadingTitle;
     m_detailSubtitle.clear();
     m_detailBio.clear();
     m_detailCoverId.clear();
@@ -527,6 +513,15 @@ void LibraryController::openAlbum(const QString& albumId) {
     m_detailTracks.clear();
     m_detailAlbums.clear();
     emit detailChanged();
+    return detailGen;
+}
+
+void LibraryController::openAlbum(const QString& albumId) {
+    if (!m_connected || !m_client || albumId.isEmpty()) {
+        return;
+    }
+    const quint64 sessionGen = m_sessionGeneration;
+    const quint64 detailGen = beginDetailLoad(QStringLiteral("album"), albumId, QStringLiteral("加载专辑…"));
 
     QPointer<LibraryController> self(this);
     m_client->getAlbum(albumId, [self, sessionGen, detailGen](AlbumItem album, QVector<TrackItem> tracks, const QString& err) {
@@ -575,20 +570,7 @@ void LibraryController::openArtist(const QString& artistId) {
         return;
     }
     const quint64 sessionGen = m_sessionGeneration;
-    const quint64 detailGen = ++m_detailGeneration;
-
-    m_detailKind = QStringLiteral("artist");
-    m_detailId = artistId;
-    m_detailTitle = QStringLiteral("加载艺术家…");
-    m_detailSubtitle.clear();
-    m_detailBio.clear();
-    m_detailCoverId.clear();
-    m_detailStarred = false;
-    m_detailLoading = true;
-    m_detailError.clear();
-    m_detailTracks.clear();
-    m_detailAlbums.clear();
-    emit detailChanged();
+    const quint64 detailGen = beginDetailLoad(QStringLiteral("artist"), artistId, QStringLiteral("加载艺术家…"));
 
     QPointer<LibraryController> self(this);
     m_client->getArtist(artistId, [self, sessionGen, detailGen](ArtistItem artist, QVector<AlbumItem> albums, const QString& err) {
@@ -634,20 +616,7 @@ void LibraryController::openPlaylist(const QString& playlistId) {
         return;
     }
     const quint64 sessionGen = m_sessionGeneration;
-    const quint64 detailGen = ++m_detailGeneration;
-
-    m_detailKind = QStringLiteral("playlist");
-    m_detailId = playlistId;
-    m_detailTitle = QStringLiteral("加载歌单…");
-    m_detailSubtitle.clear();
-    m_detailBio.clear();
-    m_detailCoverId.clear();
-    m_detailStarred = false;
-    m_detailLoading = true;
-    m_detailError.clear();
-    m_detailTracks.clear();
-    m_detailAlbums.clear();
-    emit detailChanged();
+    const quint64 detailGen = beginDetailLoad(QStringLiteral("playlist"), playlistId, QStringLiteral("加载歌单…"));
 
     QPointer<LibraryController> self(this);
     m_client->getPlaylist(playlistId, [self, sessionGen, detailGen](PlaylistItem pl, QVector<TrackItem> tracks, const QString& err) {
@@ -729,12 +698,9 @@ void LibraryController::executeSearch() {
 }
 
 bool LibraryController::isSongStarred(const QString& songId) const {
-    for (const auto& model : {&m_starredSongs, &m_allSongs, &m_randomSongs, &m_detailTracks, &m_searchSongs}) {
-        for (const auto& item : model->items()) {
-            if (item.id == songId) {
-                return item.starred;
-            }
-        }
+    if (const auto found = lookupStarredInModels<TrackListModel>(
+            {&m_starredSongs, &m_allSongs, &m_randomSongs, &m_detailTracks, &m_searchSongs}, songId)) {
+        return *found;
     }
     if (m_songStarLookup) {
         if (const auto ext = m_songStarLookup(songId); ext.has_value()) {
@@ -748,47 +714,30 @@ bool LibraryController::isAlbumStarred(const QString& albumId) const {
     if (m_detailKind == QLatin1String("album") && m_detailId == albumId && !m_detailLoading && m_detailError.isEmpty()) {
         return m_detailStarred;
     }
-    for (const auto& model : {&m_starredAlbums, &m_libraryAlbums, &m_frequentAlbums, &m_newestAlbums, &m_randomAlbums, &m_detailAlbums, &m_searchAlbums}) {
-        for (const auto& item : model->items()) {
-            if (item.id == albumId) {
-                return item.starred;
-            }
-        }
-    }
-    return false;
+    return lookupStarredInModels<AlbumListModel>(
+               {&m_starredAlbums, &m_libraryAlbums, &m_frequentAlbums, &m_newestAlbums, &m_randomAlbums, &m_detailAlbums, &m_searchAlbums},
+               albumId)
+        .value_or(false);
 }
 
 bool LibraryController::isArtistStarred(const QString& artistId) const {
     if (m_detailKind == QLatin1String("artist") && m_detailId == artistId && !m_detailLoading && m_detailError.isEmpty()) {
         return m_detailStarred;
     }
-    for (const auto& model : {&m_starredArtists, &m_artists, &m_searchArtists}) {
-        for (const auto& item : model->items()) {
-            if (item.id == artistId) {
-                return item.starred;
-            }
-        }
-    }
-    return false;
+    return lookupStarredInModels<ArtistListModel>({&m_starredArtists, &m_artists, &m_searchArtists}, artistId).value_or(false);
 }
 
 void LibraryController::propagateSongStar(const QString& songId, bool starred) {
-    m_allSongs.setStarred(songId, starred);
-    m_randomSongs.setStarred(songId, starred);
-    m_detailTracks.setStarred(songId, starred);
-    m_searchSongs.setStarred(songId, starred);
-    m_starredSongs.setStarred(songId, starred);
+    propagateStarToModels<TrackListModel>(
+        {&m_allSongs, &m_randomSongs, &m_detailTracks, &m_searchSongs, &m_starredSongs}, songId, starred);
     emit songStarredUpdated(songId, starred);
 }
 
 void LibraryController::propagateAlbumStar(const QString& albumId, bool starred) {
-    m_libraryAlbums.setStarred(albumId, starred);
-    m_frequentAlbums.setStarred(albumId, starred);
-    m_newestAlbums.setStarred(albumId, starred);
-    m_randomAlbums.setStarred(albumId, starred);
-    m_detailAlbums.setStarred(albumId, starred);
-    m_searchAlbums.setStarred(albumId, starred);
-    m_starredAlbums.setStarred(albumId, starred);
+    propagateStarToModels<AlbumListModel>(
+        {&m_libraryAlbums, &m_frequentAlbums, &m_newestAlbums, &m_randomAlbums, &m_detailAlbums, &m_searchAlbums, &m_starredAlbums},
+        albumId,
+        starred);
     if (m_detailKind == QLatin1String("album") && m_detailId == albumId && m_detailStarred != starred) {
         m_detailStarred = starred;
         emit detailChanged();
@@ -796,9 +745,7 @@ void LibraryController::propagateAlbumStar(const QString& albumId, bool starred)
 }
 
 void LibraryController::propagateArtistStar(const QString& artistId, bool starred) {
-    m_artists.setStarred(artistId, starred);
-    m_searchArtists.setStarred(artistId, starred);
-    m_starredArtists.setStarred(artistId, starred);
+    propagateStarToModels<ArtistListModel>({&m_artists, &m_searchArtists, &m_starredArtists}, artistId, starred);
     if (m_detailKind == QLatin1String("artist") && m_detailId == artistId && m_detailStarred != starred) {
         m_detailStarred = starred;
         emit detailChanged();

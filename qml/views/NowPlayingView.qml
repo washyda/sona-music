@@ -25,17 +25,6 @@ Item {
     signal openAlbumRequested(string albumId)
     signal openArtistRequested(string artistId)
 
-    function formatPreviewMs(ms) {
-        const totalSec = Math.max(0, Math.floor(ms / 1000))
-        const h = Math.floor(totalSec / 3600)
-        const m = Math.floor((totalSec % 3600) / 60)
-        const s = totalSec % 60
-        const ss = (s < 10 ? "0" : "") + s
-        if (h > 0)
-            return h + ":" + (m < 10 ? "0" : "") + m + ":" + ss
-        return m + ":" + ss
-    }
-
     // Flowing Apple Music-style GPU ambient mesh backdrop matching active album art
     Rectangle {
         id: ambientBackdrop
@@ -97,37 +86,8 @@ Item {
         anchors.right: parent.right
         height: 56
 
-        MouseArea {
+        WindowDragArea {
             anchors.fill: parent
-            acceptedButtons: Qt.LeftButton
-            property real pressX: 0
-            property real pressY: 0
-            property bool moveStarted: false
-
-            onPressed: function(mouse) {
-                pressX = mouse.x
-                pressY = mouse.y
-                moveStarted = false
-            }
-            onPositionChanged: function(mouse) {
-                if (!pressed || moveStarted || !Window.window)
-                    return
-                if (Math.abs(mouse.x - pressX) >= 3 || Math.abs(mouse.y - pressY) >= 3) {
-                    moveStarted = true
-                    Window.window.startSystemMove()
-                }
-            }
-            onReleased: moveStarted = false
-            onCanceled: moveStarted = false
-            onDoubleClicked: {
-                const w = Window.window
-                if (!w)
-                    return
-                if (w.visibility === Window.Maximized || w.visibility === Window.FullScreen)
-                    w.showNormal()
-                else
-                    w.showMaximized()
-            }
         }
 
         Row {
@@ -213,31 +173,18 @@ Item {
         }
 
         // Collapse button
-        Rectangle {
+        IconButton {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             anchors.rightMargin: 20
             width: 36
             height: 36
             radius: 18
-            color: closeHover.containsMouse
-                ? Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.16)
-                : Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.08)
-
-            Icon {
-                anchors.centerIn: parent
-                name: "chevron-down"
-                size: 18
-                color: Theme.textPrimary
-            }
-
-            MouseArea {
-                id: closeHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.closeRequested()
-            }
+            bgColor: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.08)
+            hoverColor: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.16)
+            iconName: "chevron-down"
+            iconSize: 18
+            onClicked: root.closeRequested()
         }
     }
 
@@ -287,9 +234,7 @@ Item {
                         width: parent.width
                         height: parent.height
                         radius: Theme.radiusXl
-                        source: playerController.currentCoverId.length > 0
-                            ? ("image://cover/" + encodeURIComponent(playerController.currentCoverId) + "?size=512")
-                            : ""
+                        source: Theme.coverUrl(playerController.currentCoverId, 512)
                         sourceSizeWidth: 512
                         cacheImage: false
                         fallbackIcon: "disc"
@@ -377,26 +322,18 @@ Item {
                         }
                     }
 
-                    Rectangle {
+                    IconButton {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 34
                         height: 34
                         radius: 17
-                        color: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.08)
-
-                        Icon {
-                            anchors.centerIn: parent
-                            name: playerController.currentStarred ? "heart-filled" : "heart"
-                            size: 17
-                            color: playerController.currentStarred ? Theme.heartColor : Theme.textPrimary
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            enabled: playerController.hasTrack
-                            onClicked: libraryController.toggleStarSong(playerController.currentTrackId)
-                        }
+                        enabled: playerController.hasTrack
+                        disabledOpacity: 1.0
+                        bgColor: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.08)
+                        iconName: playerController.currentStarred ? "heart-filled" : "heart"
+                        iconSize: 17
+                        iconColor: playerController.currentStarred ? Theme.heartColor : Theme.textPrimary
+                        onClicked: libraryController.toggleStarSong(playerController.currentTrackId)
                     }
                 }
 
@@ -472,7 +409,7 @@ Item {
 
                         Text {
                             text: npSeekBar.draggingSameTrack
-                                ? root.formatPreviewMs(npSeekBar.frac * playerController.durationMs)
+                                ? Theme.formatDurationMs(npSeekBar.frac * playerController.durationMs)
                                 : playerController.positionText
                             color: Theme.textMuted
                             font.pixelSize: 12
@@ -482,7 +419,7 @@ Item {
 
                         Text {
                             text: npSeekBar.draggingSameTrack
-                                ? ("-" + root.formatPreviewMs(Math.max(0, (1.0 - npSeekBar.frac) * playerController.durationMs)))
+                                ? ("-" + Theme.formatDurationMs(Math.max(0, (1.0 - npSeekBar.frac) * playerController.durationMs)))
                                 : playerController.remainingText
                             color: Theme.textMuted
                             font.pixelSize: 12
@@ -498,122 +435,63 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     spacing: 20
 
-                    Rectangle {
+                    IconButton {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 36
                         height: 36
                         radius: 18
-                        color: "transparent"
-
-                        Icon {
-                            anchors.centerIn: parent
-                            name: "shuffle"
-                            size: 17
-                            color: playerController.shuffle ? Theme.accent : Theme.textSecondary
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: playerController.toggleShuffle()
-                        }
+                        iconName: "shuffle"
+                        iconSize: 17
+                        iconColor: playerController.shuffle ? Theme.accent : Theme.textSecondary
+                        onClicked: playerController.toggleShuffle()
                     }
 
-                    Rectangle {
+                    IconButton {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 44
                         height: 44
                         radius: 22
-                        color: npPrevHover.containsMouse
-                            ? Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.12)
-                            : "transparent"
-
-                        Icon {
-                            anchors.centerIn: parent
-                            name: "skip-back"
-                            size: 24
-                            color: Theme.textPrimary
-                        }
-
-                        MouseArea {
-                            id: npPrevHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: playerController.previous()
-                        }
+                        hoverColor: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.12)
+                        iconName: "skip-back"
+                        iconSize: 24
+                        onClicked: playerController.previous()
                     }
 
-                    Rectangle {
+                    IconButton {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 58
                         height: 58
                         radius: 29
-                        color: Theme.textPrimary
-                        scale: npPlayHover.pressed ? 0.94 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 100 } }
-
-                        Icon {
-                            anchors.centerIn: parent
-                            anchors.horizontalCenterOffset: playerController.playing ? 0 : 2
-                            name: playerController.playing ? "pause" : "play"
-                            size: 24
-                            color: Theme.bgBase
-                        }
-
-                        MouseArea {
-                            id: npPlayHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: playerController.togglePlayPause()
-                        }
+                        bgColor: Theme.textPrimary
+                        pressedScale: 0.94
+                        scaleDuration: 100
+                        iconName: playerController.playing ? "pause" : "play"
+                        iconSize: 24
+                        iconColor: Theme.bgBase
+                        iconXOffset: playerController.playing ? 0 : 2
+                        onClicked: playerController.togglePlayPause()
                     }
 
-                    Rectangle {
+                    IconButton {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 44
                         height: 44
                         radius: 22
-                        color: npNextHover.containsMouse
-                            ? Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.12)
-                            : "transparent"
-
-                        Icon {
-                            anchors.centerIn: parent
-                            name: "skip-forward"
-                            size: 24
-                            color: Theme.textPrimary
-                        }
-
-                        MouseArea {
-                            id: npNextHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: playerController.next()
-                        }
+                        hoverColor: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.12)
+                        iconName: "skip-forward"
+                        iconSize: 24
+                        onClicked: playerController.next()
                     }
 
-                    Rectangle {
+                    IconButton {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 36
                         height: 36
                         radius: 18
-                        color: "transparent"
-
-                        Icon {
-                            anchors.centerIn: parent
-                            name: playerController.repeatMode === 2 ? "repeat-1" : "repeat"
-                            size: 17
-                            color: playerController.repeatMode === 0 ? Theme.textSecondary : Theme.accent
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: playerController.cycleRepeat()
-                        }
+                        iconName: playerController.repeatMode === 2 ? "repeat-1" : "repeat"
+                        iconSize: 17
+                        iconColor: playerController.repeatMode === 0 ? Theme.textSecondary : Theme.accent
+                        onClicked: playerController.cycleRepeat()
                     }
                 }
             }
@@ -686,43 +564,15 @@ Item {
                     FastWheelScroll { target: queueList }
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 5 }
 
-                    delegate: Item {
-                        id: qItem
-                        required property int index
-                        required property string trackId
-                        required property string title
-                        required property string artist
-                        required property string artistId
-                        required property string album
-                        required property string albumId
-                        required property string coverArtId
-                        required property string durationText
-                        required property string audioBadge
-                        required property bool starred
-
+                    delegate: TrackRow {
+                        id: qRow
                         width: queueList.width - 6
-                        height: 56
+                        showAlbum: false
 
-                        TrackRow {
-                            anchors.fill: parent
-                            rowIndex: qItem.index
-                            trackId: qItem.trackId
-                            title: qItem.title
-                            artist: qItem.artist
-                            artistId: qItem.artistId
-                            album: qItem.album
-                            albumId: qItem.albumId
-                            coverArtId: qItem.coverArtId
-                            durationText: qItem.durationText
-                            audioBadge: qItem.audioBadge
-                            starred: qItem.starred
-                            showAlbum: false
-
-                            onPlayRequested: playerController.jumpToQueueIndex(qItem.index)
-                            onStarRequested: libraryController.toggleStarSong(qItem.trackId)
-                            onAlbumClicked: if (qItem.albumId) root.openAlbumRequested(qItem.albumId)
-                            onArtistClicked: if (qItem.artistId) root.openArtistRequested(qItem.artistId)
-                        }
+                        onPlayRequested: playerController.jumpToQueueIndex(qRow.index)
+                        onStarRequested: libraryController.toggleStarSong(qRow.trackId)
+                        onAlbumClicked: if (qRow.albumId) root.openAlbumRequested(qRow.albumId)
+                        onArtistClicked: if (qRow.artistId) root.openArtistRequested(qRow.artistId)
                     }
 
                     footer: Item {
@@ -759,43 +609,15 @@ Item {
                     FastWheelScroll { target: similarList }
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 5 }
 
-                    delegate: Item {
-                        id: simItem
-                        required property int index
-                        required property string trackId
-                        required property string title
-                        required property string artist
-                        required property string artistId
-                        required property string album
-                        required property string albumId
-                        required property string coverArtId
-                        required property string durationText
-                        required property string audioBadge
-                        required property bool starred
-
+                    delegate: TrackRow {
+                        id: simRow
                         width: similarList.width - 6
-                        height: 56
+                        showAlbum: false
 
-                        TrackRow {
-                            anchors.fill: parent
-                            rowIndex: simItem.index
-                            trackId: simItem.trackId
-                            title: simItem.title
-                            artist: simItem.artist
-                            artistId: simItem.artistId
-                            album: simItem.album
-                            albumId: simItem.albumId
-                            coverArtId: simItem.coverArtId
-                            durationText: simItem.durationText
-                            audioBadge: simItem.audioBadge
-                            starred: simItem.starred
-                            showAlbum: false
-
-                            onPlayRequested: playerController.playFromModel(playerController.similarSongsModel, simItem.index)
-                            onStarRequested: libraryController.toggleStarSong(simItem.trackId)
-                            onAlbumClicked: if (simItem.albumId) root.openAlbumRequested(simItem.albumId)
-                            onArtistClicked: if (simItem.artistId) root.openArtistRequested(simItem.artistId)
-                        }
+                        onPlayRequested: playerController.playFromModel(playerController.similarSongsModel, simRow.index)
+                        onStarRequested: libraryController.toggleStarSong(simRow.trackId)
+                        onAlbumClicked: if (simRow.albumId) root.openAlbumRequested(simRow.albumId)
+                        onArtistClicked: if (simRow.artistId) root.openArtistRequested(simRow.artistId)
                     }
 
                     footer: Item {

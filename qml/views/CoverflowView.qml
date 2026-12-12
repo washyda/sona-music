@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import YesPlayMusic
 
 Item {
@@ -260,9 +259,7 @@ Item {
                     width: 266
                     height: 266
                     radius: Theme.radiusLg
-                    source: coverArtId.length > 0
-                        ? ("image://cover/" + encodeURIComponent(coverArtId) + "?size=512")
-                        : ""
+                    source: Theme.coverUrl(coverArtId, 512)
                     sourceSizeWidth: 512
                     cacheImage: false
                     fallbackIcon: "disc"
@@ -514,9 +511,14 @@ Item {
         }
     }
 
+    function currentEntry() {
+        if (!activeModel || coverFlow.count <= 0)
+            return null
+        return activeModel.get(coverFlow.currentIndex)
+    }
+
     function playCurrentCover() {
-        if (!activeModel || coverFlow.count <= 0) return
-        const entry = activeModel.get(coverFlow.currentIndex)
+        const entry = currentEntry()
         if (!entry) return
         if (sourceMode === 0 && entry.albumId)
             playerController.playAlbum(entry.albumId)
@@ -525,8 +527,7 @@ Item {
     }
 
     function openCurrentDetail() {
-        if (!activeModel || coverFlow.count <= 0) return
-        const entry = activeModel.get(coverFlow.currentIndex)
+        const entry = currentEntry()
         if (!entry) return
         if (sourceMode === 0 && entry.albumId)
             root.openAlbumRequested(entry.albumId)

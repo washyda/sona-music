@@ -345,6 +345,35 @@ QString CoverImageProvider::currentCacheKey(const QString& coverId, int bucket) 
     return buildCacheKeyForNamespace(m_serverNamespace, coverId, bucket);
 }
 
+template <typename Fn>
+void CoverImageProvider::runOnOwnerThread(Fn&& fn) {
+    if (QThread::currentThread() == thread()) {
+        fn();
+    } else {
+        m_gate->postTo(this, std::forward<Fn>(fn));
+    }
+}
+
+void CoverImageProvider::attachSubscribers(
+    const QString& key,
+    QVector<Subscriber>& target,
+    QVector<Subscriber>&& incoming) {
+    for (auto& sub : incoming) {
+        m_requestToKey.insert(sub.id, key);
+        target.append(std::move(sub));
+    }
+}
+
+void CoverImageProvider::finishSubscribers(
+    const QVector<Subscriber>& subscribers,
+    const QImage& image,
+    const QString& err) {
+    for (const auto& sub : subscribers) {
+        m_requestToKey.remove(sub.id);
+    }
+    deliverToSubscribers(subscribers, image, err);
+}
+
 void CoverImageProvider::setServerNamespace(const QString& serverUrl) {
     const QString nextNs = hashNamespace(serverUrl);
     quint64 nextEpoch = 0;
@@ -357,14 +386,9 @@ void CoverImageProvider::setServerNamespace(const QString& serverUrl) {
         m_memoryCache.clear();
         nextEpoch = m_cacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
     }
-    const QString reason = QStringLiteral("Server changed");
-    if (QThread::currentThread() == thread()) {
-        resetPendingBeforeEpoch(nextEpoch, reason);
-    } else {
-        m_gate->postTo(this, [this, nextEpoch, reason]() {
-            resetPendingBeforeEpoch(nextEpoch, reason);
-        });
-    }
+    runOnOwnerThread([this, nextEpoch]() {
+        resetPendingBeforeEpoch(nextEpoch, QStringLiteral("Server changed"));
+    });
 }
 
 void CoverImageProvider::resetPendingBeforeEpoch(quint64 minEpoch, const QString& reason) {
@@ -627,13 +651,9 @@ void CoverImageProvider::cancelRequest(RequestId requestId) {
             }
         }
     }
-    if (QThread::currentThread() == thread()) {
+    runOnOwnerThread([this, requestId]() {
         cancelOnMainThread(requestId);
-    } else {
-        m_gate->postTo(this, [this, requestId]() {
-            cancelOnMainThread(requestId);
-        });
-    }
+    });
 }
 
 void CoverImageProvider::enqueueDownloadBatchOnMainThread(
@@ -684,19 +704,13 @@ void CoverImageProvider::enqueueDownloadBatchOnMainThread(
 
     auto activeIt = m_activeDownloads.find(key);
     if (activeIt != m_activeDownloads.end() && activeIt->epoch == epoch) {
-        for (auto& sub : live) {
-            m_requestToKey.insert(sub.id, key);
-            activeIt->subscribers.append(std::move(sub));
-        }
+        attachSubscribers(key, activeIt->subscribers, std::move(live));
         return;
     }
 
     auto queuedIt = m_queuedJobs.find(key);
     if (queuedIt != m_queuedJobs.end() && queuedIt->epoch == epoch) {
-        for (auto& sub : live) {
-            m_requestToKey.insert(sub.id, key);
-            queuedIt->subscribers.append(std::move(sub));
-        }
+        attachSubscribers(key, queuedIt->subscribers, std::move(live));
         m_lifoOrder.removeOne(key);
         m_lifoOrder.append(key);
         pumpDownloadQueue();
@@ -708,10 +722,7 @@ void CoverImageProvider::enqueueDownloadBatchOnMainThread(
     job.bucket = bucket;
     job.key = key;
     job.epoch = epoch;
-    for (auto& sub : live) {
-        m_requestToKey.insert(sub.id, key);
-        job.subscribers.append(std::move(sub));
-    }
+    attachSubscribers(key, job.subscribers, std::move(live));
     m_queuedJobs.insert(key, std::move(job));
     m_lifoOrder.append(key);
 
@@ -739,27 +750,18 @@ void CoverImageProvider::pumpDownloadQueue() {
             continue;
         }
         if (job.epoch != m_cacheEpoch.load(std::memory_order_acquire)) {
-            for (const auto& sub : std::as_const(job.subscribers)) {
-                m_requestToKey.remove(sub.id);
-            }
-            deliverToSubscribers(job.subscribers, {}, QStringLiteral("Cache invalidated"));
+            finishSubscribers(job.subscribers, {}, QStringLiteral("Cache invalidated"));
             continue;
         }
 
         if (!m_client || !m_client->hasCredentials()) {
-            for (const auto& sub : std::as_const(job.subscribers)) {
-                m_requestToKey.remove(sub.id);
-            }
-            deliverToSubscribers(job.subscribers, {}, QStringLiteral("Not connected"));
+            finishSubscribers(job.subscribers, {}, QStringLiteral("Not connected"));
             continue;
         }
 
         const QImage memHit = cachedMemoryImageByKey(job.key);
         if (!memHit.isNull()) {
-            for (const auto& sub : std::as_const(job.subscribers)) {
-                m_requestToKey.remove(sub.id);
-            }
-            deliverToSubscribers(job.subscribers, memHit, {});
+            finishSubscribers(job.subscribers, memHit, {});
             continue;
         }
 
@@ -809,10 +811,7 @@ void CoverImageProvider::pumpDownloadQueue() {
             if (reply->error() != QNetworkReply::NoError || reply->bytesAvailable() > kMaxCoverResponseBytes) {
                 const ActiveDownload done = std::move(it.value());
                 m_activeDownloads.erase(it);
-                for (const auto& sub : done.subscribers) {
-                    m_requestToKey.remove(sub.id);
-                }
-                deliverToSubscribers(done.subscribers, {}, QStringLiteral("Cover fetch failed"));
+                finishSubscribers(done.subscribers, {}, QStringLiteral("Cover fetch failed"));
                 pumpDownloadQueue();
                 return;
             }
@@ -854,15 +853,12 @@ void CoverImageProvider::pumpDownloadQueue() {
                     }
                     const ActiveDownload done = std::move(it.value());
                     m_activeDownloads.erase(it);
-                    for (const auto& sub : done.subscribers) {
-                        m_requestToKey.remove(sub.id);
-                    }
                     if (epoch != m_cacheEpoch.load(std::memory_order_acquire)) {
-                        deliverToSubscribers(done.subscribers, {}, QStringLiteral("Cache invalidated"));
+                        finishSubscribers(done.subscribers, {}, QStringLiteral("Cache invalidated"));
                         return;
                     }
                     const QString err = img.isNull() ? QStringLiteral("Invalid cover image data") : QString();
-                    deliverToSubscribers(done.subscribers, img, err);
+                    finishSubscribers(done.subscribers, img, err);
                 });
             });
         });
@@ -1019,14 +1015,9 @@ void CoverImageProvider::clearCache() {
     m_cachedBytes.store(0, std::memory_order_release);
     emit cacheStatsChanged();
 
-    const QString reason = QStringLiteral("Cache cleared");
-    if (QThread::currentThread() == thread()) {
-        resetPendingBeforeEpoch(nextEpoch, reason);
-    } else {
-        m_gate->postTo(this, [this, nextEpoch, reason]() {
-            resetPendingBeforeEpoch(nextEpoch, reason);
-        });
-    }
+    runOnOwnerThread([this, nextEpoch]() {
+        resetPendingBeforeEpoch(nextEpoch, QStringLiteral("Cache cleared"));
+    });
 
     const QString cacheDir = m_cacheDir;
     auto gate = m_gate;

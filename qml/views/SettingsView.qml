@@ -325,6 +325,7 @@ Flickable {
 
                 // Max Bitrate (applies only when MP3 transcoding is active)
                 Row {
+                    id: bitrateRow
                     readonly property bool isMp3: settingsStore.audioFormat === "mp3"
                     readonly property bool isCustomBitRate: settingsStore.maxBitRate > 0
                         && settingsStore.maxBitRate !== 320
@@ -338,8 +339,8 @@ Flickable {
                         spacing: 2
                         Text { text: "最大码率上限"; color: Theme.textPrimary; font.pixelSize: 14; font.weight: Font.Medium }
                         Text {
-                            text: parent.parent.isMp3
-                                ? (parent.parent.isCustomBitRate
+                            text: bitrateRow.isMp3
+                                ? (bitrateRow.isCustomBitRate
                                     ? ("当前自定义码率上限: " + settingsStore.maxBitRate + "k")
                                     : "移动网络下可限制 MP3 转码码率节省流量")
                                 : "仅在「MP3 转码」模式下生效（原盘直出忽略此项）"
@@ -350,7 +351,7 @@ Flickable {
 
                     SegmentedTabs {
                         id: brRow
-                        enabled: parent.isMp3
+                        enabled: bitrateRow.isMp3
                         tabHeight: 34
                         horizontalPadding: 14
                         fontSize: 12

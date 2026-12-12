@@ -61,15 +61,29 @@ QtObject {
     readonly property color dangerColor: "#F04E5E"
 
     // Ambient album tint (used subtly on hero banners & Now Playing backdrop)
-    readonly property color dynamicPrimary: (typeof settingsStore !== "undefined" && settingsStore && settingsStore.dynamicBackground && typeof coverColors !== "undefined" && coverColors)
-        ? coverColors.primaryColor
-        : accent
-    readonly property color dynamicSecondary: (typeof settingsStore !== "undefined" && settingsStore && settingsStore.dynamicBackground && typeof coverColors !== "undefined" && coverColors)
-        ? coverColors.secondaryColor
-        : accentSoft
-    readonly property color dynamicAccent: (typeof settingsStore !== "undefined" && settingsStore && settingsStore.dynamicBackground && typeof coverColors !== "undefined" && coverColors)
-        ? coverColors.ambientTint
-        : accent
+    readonly property bool useDynamicCover: typeof settingsStore !== "undefined" && !!settingsStore
+        && settingsStore.dynamicBackground
+        && typeof coverColors !== "undefined" && !!coverColors
+    readonly property color dynamicPrimary: useDynamicCover ? coverColors.primaryColor : accent
+    readonly property color dynamicSecondary: useDynamicCover ? coverColors.secondaryColor : accentSoft
+    readonly property color dynamicAccent: useDynamicCover ? coverColors.ambientTint : accent
+
+    function coverUrl(coverId, size) {
+        if (!coverId || coverId.length === 0)
+            return ""
+        return "image://cover/" + encodeURIComponent(coverId) + "?size=" + (size || 320)
+    }
+
+    function formatDurationMs(ms) {
+        const totalSec = Math.max(0, Math.floor(ms / 1000))
+        const h = Math.floor(totalSec / 3600)
+        const m = Math.floor((totalSec % 3600) / 60)
+        const s = totalSec % 60
+        const ss = (s < 10 ? "0" : "") + s
+        if (h > 0)
+            return h + ":" + (m < 10 ? "0" : "") + m + ":" + ss
+        return m + ":" + ss
+    }
 
     // Shape & spacing tokens
     readonly property int radiusSm: 8

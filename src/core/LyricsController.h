@@ -10,6 +10,8 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
+
 class SubsonicClient;
 
 class LyricsController : public QObject {
@@ -59,6 +61,13 @@ private:
     };
 
     void storeLyricsCache(const QString& songId, const QVector<LyricLineItem>& lines, bool synced, bool hasWordTiming);
+    void applyLoadedLyrics(QVector<LyricLineItem> lines, bool synced, bool hasWordTiming);
+    void fetchLyricsFromServer(
+        const QString& songId,
+        const QString& artist,
+        const QString& title,
+        std::function<bool()> shouldContinueFallback,
+        std::function<void(QVector<LyricLineItem>, bool, bool)> onDone);
     void finishPrefetch(const QString& songId, QVector<LyricLineItem> lines, bool synced, bool hasWordTiming);
     static bool detectWordTiming(const QVector<LyricLineItem>& lines);
 

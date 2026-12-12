@@ -11,6 +11,7 @@
 #include <QMediaPlayer>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 #include <QVector>
@@ -113,6 +114,9 @@ public:
     Q_INVOKABLE void cycleRepeat();
 
     Q_INVOKABLE void syncStarred(const QString& songId, bool starred);
+    void syncStarredSet(const QSet<QString>& starredIds);
+    Q_INVOKABLE void restoreSavedPlaybackState();
+    Q_INVOKABLE void flushPlaybackState();
     Q_INVOKABLE void resetForDisconnect();
 
 signals:
@@ -127,12 +131,22 @@ private:
     void applyAudioOutputVolume();
     void scheduleAudioOutputSync();
     void syncDefaultAudioOutput(bool allowResume = true);
+    void applyFetchedQueue(quint64 gen, QVector<TrackItem> tracks, const QString& err);
+    void stopPlayerQuietly(bool clearSource = true);
+    void clearStreamLifecycle(bool resetOffsetAndDeferred = false);
+    void applyDeferredSeekIfNeeded();
+    void refreshStreamFormatForTrack(const TrackItem& track);
+    void resetTrackPositionState(qint64 posMs);
+    void loadTrackSideData(const TrackItem& track, qint64 positionMs);
     void playTrackAtIndex(int index);
     void startStreamForCurrent();
     void handleMediaStatusChanged(QMediaPlayer::MediaStatus status);
     bool stabilizeSeekPosition(qint64* effectivePos);
     void handleSeekSettleTimeout();
     void applyStreamFormatChange();
+    void captureActiveSession();
+    void schedulePlaybackStateSave(bool restartTimer = true);
+    void persistPlaybackState(bool syncToDisk);
     void rebuildShuffleOrder(int anchorIndex);
     void syncShuffleCursor(int index);
     void cancelPrefetchedCovers();
@@ -174,6 +188,7 @@ private:
     bool m_endedAtTail = false;
     qint64 m_deferredSeekMs = -1;
     bool m_scrobbleSubmitted = false;
+    bool m_nowPlayingReported = false;
     qint64 m_listenedMs = 0;
     qint64 m_lastListenSamplePosMs = -1;
     QString m_similarSongsForTrackId;
@@ -191,4 +206,12 @@ private:
     qint64 m_pendingSeekFromMs = -1;
     QElapsedTimer m_pendingSeekTimer;
     QTimer m_seekSettleTimer;
+
+    QString m_sessionServerUrl;
+    QString m_sessionUsername;
+    QTimer m_saveStateTimer;
+    bool m_playbackStateDirty = false;
+    bool m_needsDurableSync = false;
+    qint64 m_lastPersistedPositionMs = -1;
+    qint64 m_lastCheckpointAttemptPosMs = -1;
 };

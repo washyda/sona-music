@@ -87,6 +87,10 @@ private:
         const QString& key,
         quint64 epoch,
         QVector<Subscriber> subscribers);
+    template <typename Fn>
+    void runOnOwnerThread(Fn&& fn);
+    void attachSubscribers(const QString& key, QVector<Subscriber>& target, QVector<Subscriber>&& incoming);
+    void finishSubscribers(const QVector<Subscriber>& subscribers, const QImage& image, const QString& err);
     void resetPendingBeforeEpoch(quint64 minEpoch, const QString& reason);
     void pumpDownloadQueue();
     void cancelOnMainThread(RequestId requestId);

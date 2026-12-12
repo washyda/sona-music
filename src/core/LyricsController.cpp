@@ -317,62 +317,81 @@ void LyricsController::loadForTrack(const QString& songId, const QString& artist
         return;
     }
 
-    QPointer<LyricsController> self(this);
-    m_client->getLyricsBySongId(songId, [self, gen, cacheGen, songId, artist, title](const QJsonObject& payload, const QString& err) {
-        if (!self) {
-            return;
-        }
-        bool synced = false;
-        QVector<LyricLineItem> parsed = err.isEmpty() ? parseStructuredLyrics(payload, &synced) : QVector<LyricLineItem>{};
-        const bool wordTimed = detectWordTiming(parsed);
-        if (cacheGen == self->m_cacheGeneration && !parsed.isEmpty()) {
-            self->storeLyricsCache(songId, parsed, synced, wordTimed);
-        }
-        if (gen != self->m_generation) {
-            return;
-        }
-        if (!parsed.isEmpty()) {
-            self->m_loading = false;
-            self->m_synced = synced;
-            self->m_hasWordTiming = wordTimed;
-            self->m_model.setItems(std::move(parsed));
-            self->updatePosition(self->m_lastPositionMs);
-            emit self->stateChanged();
-            return;
-        }
-        if (!self->m_client) {
-            self->m_loading = false;
-            emit self->stateChanged();
-            return;
-        }
+    fetchLyricsFromServer(
+        songId,
+        artist,
+        title,
+        [this, gen]() { return gen == m_generation; },
+        [this, gen, cacheGen, songId](QVector<LyricLineItem> lines, bool synced, bool wordTimed) {
+            if (cacheGen == m_cacheGeneration && !lines.isEmpty()) {
+                storeLyricsCache(songId, lines, synced, wordTimed);
+            }
+            if (gen != m_generation) {
+                return;
+            }
+            applyLoadedLyrics(std::move(lines), synced, wordTimed);
+        });
+}
 
-        self->m_client->getLyricsFallback(artist, title, [self, gen, cacheGen, songId](const QString& plain, const QString& fallbackErr) {
+void LyricsController::applyLoadedLyrics(QVector<LyricLineItem> lines, bool synced, bool hasWordTiming) {
+    m_loading = false;
+    if (!lines.isEmpty()) {
+        m_synced = synced;
+        m_hasWordTiming = hasWordTiming;
+        m_model.setItems(std::move(lines));
+        updatePosition(m_lastPositionMs);
+    }
+    emit stateChanged();
+}
+
+void LyricsController::fetchLyricsFromServer(
+    const QString& songId,
+    const QString& artist,
+    const QString& title,
+    std::function<bool()> shouldContinueFallback,
+    std::function<void(QVector<LyricLineItem>, bool, bool)> onDone) {
+    QPointer<LyricsController> self(this);
+    m_client->getLyricsBySongId(
+        songId,
+        [self, artist, title, shouldContinueFallback = std::move(shouldContinueFallback), onDone = std::move(onDone)](
+            const QJsonObject& payload,
+            const QString& err) mutable {
             if (!self) {
                 return;
             }
-            QVector<LyricLineItem> lines;
-            bool fallbackSynced = false;
-            bool wordTimedFallback = false;
-            if (fallbackErr.isEmpty() && !plain.trimmed().isEmpty()) {
-                lines = parseLrcText(plain, &fallbackSynced);
-                wordTimedFallback = detectWordTiming(lines);
-                if (cacheGen == self->m_cacheGeneration && !lines.isEmpty()) {
-                    self->storeLyricsCache(songId, lines, fallbackSynced, wordTimedFallback);
-                }
-            }
-            if (gen != self->m_generation) {
+            bool synced = false;
+            QVector<LyricLineItem> parsed = err.isEmpty()
+                ? parseStructuredLyrics(payload, &synced)
+                : QVector<LyricLineItem>{};
+            if (!parsed.isEmpty()) {
+                const bool wordTimed = detectWordTiming(parsed);
+                onDone(std::move(parsed), synced, wordTimed);
                 return;
             }
-            self->m_loading = false;
-            if (!lines.isEmpty()) {
-                self->m_synced = fallbackSynced;
-                self->m_hasWordTiming = wordTimedFallback;
-                self->m_model.setItems(std::move(lines));
-                self->updatePosition(self->m_lastPositionMs);
+            if (shouldContinueFallback && !shouldContinueFallback()) {
+                return;
             }
-            emit self->stateChanged();
+            if (!self->m_client) {
+                onDone({}, false, false);
+                return;
+            }
+            self->m_client->getLyricsFallback(
+                artist,
+                title,
+                [self, onDone = std::move(onDone)](const QString& plain, const QString& fallbackErr) mutable {
+                    if (!self) {
+                        return;
+                    }
+                    QVector<LyricLineItem> lines;
+                    bool fallbackSynced = false;
+                    bool wordTimed = false;
+                    if (fallbackErr.isEmpty() && !plain.trimmed().isEmpty()) {
+                        lines = parseLrcText(plain, &fallbackSynced);
+                        wordTimed = detectWordTiming(lines);
+                    }
+                    onDone(std::move(lines), fallbackSynced, wordTimed);
+                });
         });
-    });
 }
 
 void LyricsController::finishPrefetch(const QString& songId, QVector<LyricLineItem> lines, bool synced, bool hasWordTiming) {
@@ -381,14 +400,7 @@ void LyricsController::finishPrefetch(const QString& songId, QVector<LyricLineIt
         storeLyricsCache(songId, lines, synced, hasWordTiming);
     }
     if (songId == m_currentSongId && m_loading) {
-        m_loading = false;
-        if (!lines.isEmpty()) {
-            m_synced = synced;
-            m_hasWordTiming = hasWordTiming;
-            m_model.setItems(std::move(lines));
-            updatePosition(m_lastPositionMs);
-        }
-        emit stateChanged();
+        applyLoadedLyrics(std::move(lines), synced, hasWordTiming);
     }
 }
 
@@ -399,37 +411,17 @@ void LyricsController::prefetchForTrack(const QString& songId, const QString& ar
     }
     m_prefetchingIds.insert(songId);
     const quint64 cacheGen = m_cacheGeneration;
-    QPointer<LyricsController> self(this);
-
-    m_client->getLyricsBySongId(songId, [self, cacheGen, songId, artist, title](const QJsonObject& payload, const QString& err) {
-        if (!self || cacheGen != self->m_cacheGeneration) {
-            return;
-        }
-        bool synced = false;
-        QVector<LyricLineItem> parsed = err.isEmpty() ? parseStructuredLyrics(payload, &synced) : QVector<LyricLineItem>{};
-        if (!parsed.isEmpty()) {
-            const bool wordTimed = detectWordTiming(parsed);
-            self->finishPrefetch(songId, std::move(parsed), synced, wordTimed);
-            return;
-        }
-        if (!self->m_client) {
-            self->finishPrefetch(songId, {}, false, false);
-            return;
-        }
-        self->m_client->getLyricsFallback(artist, title, [self, cacheGen, songId](const QString& plain, const QString& fallbackErr) {
-            if (!self || cacheGen != self->m_cacheGeneration) {
+    fetchLyricsFromServer(
+        songId,
+        artist,
+        title,
+        [this, cacheGen]() { return cacheGen == m_cacheGeneration; },
+        [this, cacheGen, songId](QVector<LyricLineItem> lines, bool synced, bool wordTimed) {
+            if (cacheGen != m_cacheGeneration) {
                 return;
             }
-            QVector<LyricLineItem> lines;
-            bool fallbackSynced = false;
-            bool wordTimed = false;
-            if (fallbackErr.isEmpty() && !plain.trimmed().isEmpty()) {
-                lines = parseLrcText(plain, &fallbackSynced);
-                wordTimed = detectWordTiming(lines);
-            }
-            self->finishPrefetch(songId, std::move(lines), fallbackSynced, wordTimed);
+            finishPrefetch(songId, std::move(lines), synced, wordTimed);
         });
-    });
 }
 
 void LyricsController::updatePosition(qint64 positionMs) {
@@ -750,19 +742,7 @@ QVector<LyricLineItem> LyricsController::parseLrcText(const QString& lrcText, bo
         const QString rawBody = line.mid(prefixMatch.capturedLength());
         auto it = kSingleTag.globalMatch(prefixMatch.captured(0));
         while (it.hasNext()) {
-            const auto match = it.next();
-            const qint64 mins = match.captured(1).toLongLong();
-            const qint64 secs = match.captured(2).toLongLong();
-            qint64 ms = 0;
-            const QString frac = match.captured(3);
-            if (frac.length() == 1) {
-                ms = frac.toLongLong() * 100;
-            } else if (frac.length() == 2) {
-                ms = frac.toLongLong() * 10;
-            } else if (frac.length() == 3) {
-                ms = frac.toLongLong();
-            }
-            const qint64 lineStartMs = (mins * 60 + secs) * 1000 + ms;
+            const qint64 lineStartMs = parseTagTimestampMs(it.next());
             QVector<LyricWordItem> words;
             const QString lyricBody = parseInlineWordCues(rawBody, lineStartMs, &words);
             if (lyricBody.isEmpty()) {

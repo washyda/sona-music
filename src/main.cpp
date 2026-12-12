@@ -21,6 +21,9 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#ifndef QT_NO_SESSIONMANAGER
+#include <QSessionManager>
+#endif
 #include <QStandardPaths>
 #include <QTimer>
 
@@ -204,11 +207,24 @@ int main(int argc, char* argv[]) {
         &LibraryController::songStarredUpdated,
         &playerController,
         &PlayerController::syncStarred);
+    QObject::connect(
+        &libraryController,
+        &LibraryController::starredSongsSynced,
+        &playerController,
+        &PlayerController::syncStarredSet);
     QObject::connect(&libraryController, &LibraryController::connectionChanged, &playerController, [&libraryController, &playerController]() {
         if (!libraryController.connected() && !libraryController.connecting()) {
             playerController.resetForDisconnect();
+        } else if (libraryController.connected()) {
+            playerController.restoreSavedPlaybackState();
         }
     });
+#ifndef QT_NO_SESSIONMANAGER
+    QObject::connect(&app, &QGuiApplication::commitDataRequest, &playerController, [&playerController, &settingsStore](QSessionManager&) {
+        playerController.flushPlaybackState();
+        settingsStore.flush();
+    });
+#endif
 
     QQmlApplicationEngine engine;
     QObject::connect(&coverCache, &CoverCacheController::trimMemoryRequested, &engine, [&engine, &app]() {

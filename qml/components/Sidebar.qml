@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Window
 import YesPlayMusic
 
 Rectangle {
@@ -33,198 +32,11 @@ Rectangle {
     ]
 
     // Top drag region covering the traffic-light strip and brand header
-    MouseArea {
+    WindowDragArea {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
         height: 92
-        acceptedButtons: Qt.LeftButton
-        property real pressX: 0
-        property real pressY: 0
-        property bool moveStarted: false
-
-        onPressed: function(mouse) {
-            pressX = mouse.x
-            pressY = mouse.y
-            moveStarted = false
-        }
-        onPositionChanged: function(mouse) {
-            if (!pressed || moveStarted || !Window.window)
-                return
-            if (Math.abs(mouse.x - pressX) >= 3 || Math.abs(mouse.y - pressY) >= 3) {
-                moveStarted = true
-                Window.window.startSystemMove()
-            }
-        }
-        onReleased: moveStarted = false
-        onCanceled: moveStarted = false
-        onDoubleClicked: {
-            const w = Window.window
-            if (!w)
-                return
-            if (w.visibility === Window.Maximized || w.visibility === Window.FullScreen)
-                w.showNormal()
-            else
-                w.showMaximized()
-        }
-    }
-
-    component BounceHighlight: Rectangle {
-        id: hlRoot
-        property bool active: false
-        property real barHeight: 18
-
-        function pulse() {
-            pulseAnim.restart()
-        }
-
-        anchors.fill: parent
-        radius: Theme.radiusSm
-        color: Theme.accentBg
-        opacity: 0.0
-        scale: 0.92
-        visible: opacity > 0.005
-        state: active ? "active" : "inactive"
-
-        Rectangle {
-            id: hlFlash
-            anchors.fill: parent
-            radius: parent.radius
-            color: Theme.accent
-            opacity: 0.0
-            visible: opacity > 0.005
-        }
-
-        Rectangle {
-            id: hlBar
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            width: 3
-            height: 6
-            radius: 2
-            color: Theme.accent
-        }
-
-        ParallelAnimation {
-            id: pulseAnim
-            NumberAnimation {
-                target: hlRoot
-                property: "scale"
-                from: 0.96
-                to: 1.0
-                duration: 280
-                easing.type: Easing.OutBack
-                easing.overshoot: 1.6
-            }
-            SequentialAnimation {
-                NumberAnimation {
-                    target: hlFlash
-                    property: "opacity"
-                    to: 0.16
-                    duration: 80
-                    easing.type: Easing.OutQuad
-                }
-                NumberAnimation {
-                    target: hlFlash
-                    property: "opacity"
-                    to: 0.0
-                    duration: 230
-                    easing.type: Easing.OutCubic
-                }
-            }
-        }
-
-        states: [
-            State {
-                name: "active"
-                PropertyChanges { target: hlRoot; opacity: 1.0; scale: 1.0 }
-                PropertyChanges { target: hlBar; height: hlRoot.barHeight }
-            },
-            State {
-                name: "inactive"
-                PropertyChanges { target: hlRoot; opacity: 0.0; scale: 0.92 }
-                PropertyChanges { target: hlBar; height: 6 }
-            }
-        ]
-
-        transitions: [
-            Transition {
-                from: "inactive"
-                to: "active"
-                ParallelAnimation {
-                    NumberAnimation {
-                        target: hlRoot
-                        property: "opacity"
-                        duration: 170
-                        easing.type: Easing.OutCubic
-                    }
-                    NumberAnimation {
-                        target: hlRoot
-                        property: "scale"
-                        from: 0.92
-                        to: 1.0
-                        duration: 320
-                        easing.type: Easing.OutBack
-                        easing.overshoot: 1.6
-                    }
-                    NumberAnimation {
-                        target: hlBar
-                        property: "height"
-                        from: 6
-                        to: hlRoot.barHeight
-                        duration: 320
-                        easing.type: Easing.OutBack
-                        easing.overshoot: 1.8
-                    }
-                    SequentialAnimation {
-                        NumberAnimation {
-                            target: hlFlash
-                            property: "opacity"
-                            to: 0.16
-                            duration: 85
-                            easing.type: Easing.OutQuad
-                        }
-                        NumberAnimation {
-                            target: hlFlash
-                            property: "opacity"
-                            to: 0.0
-                            duration: 240
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-                }
-            },
-            Transition {
-                from: "active"
-                to: "inactive"
-                ParallelAnimation {
-                    NumberAnimation {
-                        target: hlRoot
-                        property: "opacity"
-                        duration: 150
-                        easing.type: Easing.OutQuad
-                    }
-                    NumberAnimation {
-                        target: hlRoot
-                        property: "scale"
-                        duration: 160
-                        easing.type: Easing.OutCubic
-                    }
-                    NumberAnimation {
-                        target: hlBar
-                        property: "height"
-                        duration: 150
-                        easing.type: Easing.OutQuad
-                    }
-                    NumberAnimation {
-                        target: hlFlash
-                        property: "opacity"
-                        to: 0.0
-                        duration: 80
-                    }
-                }
-            }
-        ]
     }
 
     Column {
@@ -425,9 +237,7 @@ Rectangle {
                         width: 24
                         height: 24
                         radius: 6
-                        source: plItem.coverArtId.length > 0
-                            ? ("image://cover/" + encodeURIComponent(plItem.coverArtId) + "?size=128")
-                            : ""
+                        source: Theme.coverUrl(plItem.coverArtId, 128)
                         sourceSizeWidth: 128
                         fallbackIcon: "list-music"
                         fallbackIconSize: 13

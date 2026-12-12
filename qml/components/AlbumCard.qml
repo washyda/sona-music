@@ -55,9 +55,7 @@ Item {
             RoundedImage {
                 anchors.fill: parent
                 radius: Theme.radiusMd
-                source: root.coverArtId.length > 0
-                    ? ("image://cover/" + encodeURIComponent(root.coverArtId) + "?size=320")
-                    : ""
+                source: Theme.coverUrl(root.coverArtId, 320)
                 sourceSizeWidth: 320
                 fallbackIcon: "disc"
                 fallbackIconSize: 38

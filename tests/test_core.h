@@ -12,4 +12,6 @@ private slots:
     void lyricsInterludeAndStructuredEdgeCases();
     void coverCancelContractAndShutdownSafety();
     void settingsStorePrivateStorageAndDebounce();
+    void playbackStatePersistenceAndValidation();
+    void playerControllerSaveAndRestoreSession();
 };

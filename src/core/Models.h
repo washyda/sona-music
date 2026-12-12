@@ -1,11 +1,16 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QByteArray>
 #include <QColor>
+#include <QSet>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
+
+#include <cstdint>
+#include <utility>
 
 struct TrackItem {
     QString id;
@@ -87,6 +92,7 @@ struct LyricLineItem {
 };
 
 namespace MediaFormat {
+uint32_t fnv1a32(const QByteArray& bytes);
 QString formatDuration(int seconds);
 QString formatDurationMs(qint64 ms);
 QString formatAudioBadge(const QString& suffix, int bitRate);
@@ -95,7 +101,78 @@ QColor albumSpineColor(const QString& key);
 QColor genreAccentColor(const QString& name);
 }  // namespace MediaFormat
 
-class TrackListModel : public QAbstractListModel {
+template <typename Derived, typename Item>
+class ListModelBase : public QAbstractListModel {
+public:
+    explicit ListModelBase(QObject* parent = nullptr)
+        : QAbstractListModel(parent) {}
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : m_items.size();
+    }
+
+    int count() const { return m_items.size(); }
+    const QVector<Item>& items() const { return m_items; }
+
+    void setItems(QVector<Item> items) {
+        if (m_items.isEmpty() && items.isEmpty()) {
+            return;
+        }
+        Derived::prepareItems(items);
+        const int prevCount = m_items.size();
+        beginResetModel();
+        m_items = std::move(items);
+        endResetModel();
+        if (m_items.size() != prevCount) {
+            emit static_cast<Derived*>(this)->countChanged();
+        }
+    }
+
+    void appendItems(QVector<Item> items) {
+        if (items.isEmpty()) {
+            return;
+        }
+        Derived::prepareItems(items);
+        const int start = m_items.size();
+        beginInsertRows(QModelIndex(), start, start + items.size() - 1);
+        m_items.reserve(start + items.size());
+        for (Item& item : items) {
+            m_items.append(std::move(item));
+        }
+        endInsertRows();
+        emit static_cast<Derived*>(this)->countChanged();
+    }
+
+    void clear() {
+        if (m_items.isEmpty()) {
+            return;
+        }
+        beginResetModel();
+        m_items.clear();
+        endResetModel();
+        emit static_cast<Derived*>(this)->countChanged();
+    }
+
+protected:
+    static void prepareItems(QVector<Item>&) {}
+
+    bool setStarredById(const QString& itemId, bool starred, int starredRole) {
+        bool changed = false;
+        for (int i = 0; i < m_items.size(); ++i) {
+            if (m_items[i].id == itemId && m_items[i].starred != starred) {
+                m_items[i].starred = starred;
+                const QModelIndex idx = index(i, 0);
+                emit dataChanged(idx, idx, {starredRole});
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    QVector<Item> m_items;
+};
+
+class TrackListModel : public ListModelBase<TrackListModel, TrackItem> {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
@@ -122,16 +199,11 @@ public:
 
     explicit TrackListModel(QObject* parent = nullptr);
 
-    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    int count() const { return m_items.size(); }
-    const QVector<TrackItem>& items() const { return m_items; }
-    void setItems(QVector<TrackItem> items);
-    void appendItems(QVector<TrackItem> items);
-    void clear();
-    bool setStarred(const QString& songId, bool starred);
+    bool setStarred(const QString& songId, bool starred) { return setStarredById(songId, starred, StarredRole); }
+    bool syncStarredSet(const QSet<QString>& starredIds);
 
     Q_INVOKABLE QVariantMap get(int index) const;
 
@@ -139,10 +211,11 @@ signals:
     void countChanged();
 
 private:
-    QVector<TrackItem> m_items;
+    friend class ListModelBase<TrackListModel, TrackItem>;
+    static void prepareItems(QVector<TrackItem>& items);
 };
 
-class AlbumListModel : public QAbstractListModel {
+class AlbumListModel : public ListModelBase<AlbumListModel, AlbumItem> {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
@@ -166,16 +239,10 @@ public:
 
     explicit AlbumListModel(QObject* parent = nullptr);
 
-    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    int count() const { return m_items.size(); }
-    const QVector<AlbumItem>& items() const { return m_items; }
-    void setItems(QVector<AlbumItem> items);
-    void appendItems(QVector<AlbumItem> items);
-    void clear();
-    bool setStarred(const QString& albumId, bool starred);
+    bool setStarred(const QString& albumId, bool starred) { return setStarredById(albumId, starred, StarredRole); }
 
     Q_INVOKABLE QVariantMap get(int index) const;
     Q_INVOKABLE QString albumIdAt(int index) const;
@@ -185,12 +252,9 @@ public:
 
 signals:
     void countChanged();
-
-private:
-    QVector<AlbumItem> m_items;
 };
 
-class ArtistListModel : public QAbstractListModel {
+class ArtistListModel : public ListModelBase<ArtistListModel, ArtistItem> {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
@@ -207,24 +271,16 @@ public:
 
     explicit ArtistListModel(QObject* parent = nullptr);
 
-    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    int count() const { return m_items.size(); }
-    const QVector<ArtistItem>& items() const { return m_items; }
-    void setItems(QVector<ArtistItem> items);
-    void clear();
-    bool setStarred(const QString& artistId, bool starred);
+    bool setStarred(const QString& artistId, bool starred) { return setStarredById(artistId, starred, StarredRole); }
 
 signals:
     void countChanged();
-
-private:
-    QVector<ArtistItem> m_items;
 };
 
-class PlaylistListModel : public QAbstractListModel {
+class PlaylistListModel : public ListModelBase<PlaylistListModel, PlaylistItem> {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
@@ -240,25 +296,16 @@ public:
 
     explicit PlaylistListModel(QObject* parent = nullptr);
 
-    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
-
-    int count() const { return m_items.size(); }
-    const QVector<PlaylistItem>& items() const { return m_items; }
-    void setItems(QVector<PlaylistItem> items);
-    void clear();
 
     Q_INVOKABLE QVariantMap get(int row) const;
 
 signals:
     void countChanged();
-
-private:
-    QVector<PlaylistItem> m_items;
 };
 
-class GenreListModel : public QAbstractListModel {
+class GenreListModel : public ListModelBase<GenreListModel, GenreItem> {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
@@ -272,23 +319,14 @@ public:
 
     explicit GenreListModel(QObject* parent = nullptr);
 
-    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    int count() const { return m_items.size(); }
-    const QVector<GenreItem>& items() const { return m_items; }
-    void setItems(QVector<GenreItem> items);
-    void clear();
-
 signals:
     void countChanged();
-
-private:
-    QVector<GenreItem> m_items;
 };
 
-class LyricsListModel : public QAbstractListModel {
+class LyricsListModel : public ListModelBase<LyricsListModel, LyricLineItem> {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
@@ -303,21 +341,12 @@ public:
 
     explicit LyricsListModel(QObject* parent = nullptr);
 
-    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
-
-    int count() const { return m_items.size(); }
-    const QVector<LyricLineItem>& items() const { return m_items; }
-    void setItems(QVector<LyricLineItem> items);
-    void clear();
 
     Q_INVOKABLE QVariantList wordsAt(int row) const;
     Q_INVOKABLE int lineGapMsAt(int row) const;
 
 signals:
     void countChanged();
-
-private:
-    QVector<LyricLineItem> m_items;
 };

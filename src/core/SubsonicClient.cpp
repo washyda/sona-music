@@ -15,6 +15,8 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <cmath>
+#include <type_traits>
+#include <utility>
 
 #ifndef SONA_APP_VERSION
 #define SONA_APP_VERSION "0.2.11"
@@ -65,13 +67,15 @@ bool jsonIsStarred(const QJsonObject& obj) {
     return false;
 }
 
-uint32_t fnv1a32(const QByteArray& bytes) {
-    uint32_t hash = 2166136261u;
-    for (unsigned char c : bytes) {
-        hash ^= c;
-        hash *= 16777619u;
+template <typename Parser>
+auto parseJsonArray(const QJsonArray& arr, Parser&& parser) {
+    using Item = std::decay_t<decltype(parser(std::declval<const QJsonObject&>()))>;
+    QVector<Item> out;
+    out.reserve(arr.size());
+    for (const QJsonValue& val : arr) {
+        out.append(parser(val.toObject()));
     }
-    return hash;
+    return out;
 }
 
 struct ParsedSubsonicJson {
@@ -366,13 +370,8 @@ void SubsonicClient::getAlbumList2(
             callback({}, error);
             return;
         }
-        QVector<AlbumItem> albums;
         const QJsonArray arr = payload.value(QStringLiteral("albumList2")).toObject().value(QStringLiteral("album")).toArray();
-        albums.reserve(arr.size());
-        for (const QJsonValue& val : arr) {
-            albums.append(parseAlbum(val.toObject()));
-        }
-        callback(std::move(albums), {});
+        callback(parseJsonArray(arr, &SubsonicClient::parseAlbum), {});
     });
 }
 
@@ -389,13 +388,7 @@ void SubsonicClient::getAlbum(
             }
             const QJsonObject albumObj = payload.value(QStringLiteral("album")).toObject();
             AlbumItem album = parseAlbum(albumObj);
-            QVector<TrackItem> tracks;
-            const QJsonArray songArr = albumObj.value(QStringLiteral("song")).toArray();
-            tracks.reserve(songArr.size());
-            for (const QJsonValue& val : songArr) {
-                tracks.append(parseTrack(val.toObject()));
-            }
-            callback(std::move(album), std::move(tracks), {});
+            callback(std::move(album), parseJsonArray(albumObj.value(QStringLiteral("song")).toArray(), &SubsonicClient::parseTrack), {});
         });
 }
 
@@ -448,13 +441,7 @@ void SubsonicClient::getArtist(
             }
             const QJsonObject artistObj = payload.value(QStringLiteral("artist")).toObject();
             ArtistItem artist = parseArtist(artistObj);
-            QVector<AlbumItem> albums;
-            const QJsonArray arr = artistObj.value(QStringLiteral("album")).toArray();
-            albums.reserve(arr.size());
-            for (const QJsonValue& val : arr) {
-                albums.append(parseAlbum(val.toObject()));
-            }
-            callback(std::move(artist), std::move(albums), {});
+            callback(std::move(artist), parseJsonArray(artistObj.value(QStringLiteral("album")).toArray(), &SubsonicClient::parseAlbum), {});
         });
 }
 
@@ -489,13 +476,8 @@ void SubsonicClient::getTopSongs(
                 callback({}, error);
                 return;
             }
-            QVector<TrackItem> tracks;
             const QJsonArray arr = payload.value(QStringLiteral("topSongs")).toObject().value(QStringLiteral("song")).toArray();
-            tracks.reserve(arr.size());
-            for (const QJsonValue& val : arr) {
-                tracks.append(parseTrack(val.toObject()));
-            }
-            callback(std::move(tracks), {});
+            callback(parseJsonArray(arr, &SubsonicClient::parseTrack), {});
         });
 }
 
@@ -505,13 +487,8 @@ void SubsonicClient::getPlaylists(std::function<void(QVector<PlaylistItem>, cons
             callback({}, error);
             return;
         }
-        QVector<PlaylistItem> list;
         const QJsonArray arr = payload.value(QStringLiteral("playlists")).toObject().value(QStringLiteral("playlist")).toArray();
-        list.reserve(arr.size());
-        for (const QJsonValue& val : arr) {
-            list.append(parsePlaylist(val.toObject()));
-        }
-        callback(std::move(list), {});
+        callback(parseJsonArray(arr, &SubsonicClient::parsePlaylist), {});
     });
 }
 
@@ -528,13 +505,7 @@ void SubsonicClient::getPlaylist(
             }
             const QJsonObject plObj = payload.value(QStringLiteral("playlist")).toObject();
             PlaylistItem pl = parsePlaylist(plObj);
-            QVector<TrackItem> tracks;
-            const QJsonArray arr = plObj.value(QStringLiteral("entry")).toArray();
-            tracks.reserve(arr.size());
-            for (const QJsonValue& val : arr) {
-                tracks.append(parseTrack(val.toObject()));
-            }
-            callback(std::move(pl), std::move(tracks), {});
+            callback(std::move(pl), parseJsonArray(plObj.value(QStringLiteral("entry")).toArray(), &SubsonicClient::parseTrack), {});
         });
 }
 
@@ -547,13 +518,8 @@ void SubsonicClient::getRandomSongs(int size, std::function<void(QVector<TrackIt
                 callback({}, error);
                 return;
             }
-            QVector<TrackItem> tracks;
             const QJsonArray arr = payload.value(QStringLiteral("randomSongs")).toObject().value(QStringLiteral("song")).toArray();
-            tracks.reserve(arr.size());
-            for (const QJsonValue& val : arr) {
-                tracks.append(parseTrack(val.toObject()));
-            }
-            callback(std::move(tracks), {});
+            callback(parseJsonArray(arr, &SubsonicClient::parseTrack), {});
         });
 }
 
@@ -590,25 +556,18 @@ void SubsonicClient::getStarred2(
             return;
         }
         const QJsonObject starred = payload.value(QStringLiteral("starred2")).toObject();
-        QVector<ArtistItem> artists;
-        for (const QJsonValue& val : starred.value(QStringLiteral("artist")).toArray()) {
-            ArtistItem a = parseArtist(val.toObject());
-            a.starred = true;
-            artists.append(std::move(a));
-        }
-        QVector<AlbumItem> albums;
-        for (const QJsonValue& val : starred.value(QStringLiteral("album")).toArray()) {
-            AlbumItem a = parseAlbum(val.toObject());
-            a.starred = true;
-            albums.append(std::move(a));
-        }
-        QVector<TrackItem> tracks;
-        for (const QJsonValue& val : starred.value(QStringLiteral("song")).toArray()) {
-            TrackItem t = parseTrack(val.toObject());
-            t.starred = true;
-            tracks.append(std::move(t));
-        }
-        callback(std::move(artists), std::move(albums), std::move(tracks), {});
+        auto parseStarred = [](auto parser) {
+            return [parser](const QJsonObject& obj) {
+                auto item = parser(obj);
+                item.starred = true;
+                return item;
+            };
+        };
+        callback(
+            parseJsonArray(starred.value(QStringLiteral("artist")).toArray(), parseStarred(&SubsonicClient::parseArtist)),
+            parseJsonArray(starred.value(QStringLiteral("album")).toArray(), parseStarred(&SubsonicClient::parseAlbum)),
+            parseJsonArray(starred.value(QStringLiteral("song")).toArray(), parseStarred(&SubsonicClient::parseTrack)),
+            {});
     });
 }
 
@@ -624,13 +583,8 @@ void SubsonicClient::getSimilarSongs2(
                 callback({}, error);
                 return;
             }
-            QVector<TrackItem> tracks;
             const QJsonArray arr = payload.value(QStringLiteral("similarSongs2")).toObject().value(QStringLiteral("song")).toArray();
-            tracks.reserve(arr.size());
-            for (const QJsonValue& val : arr) {
-                tracks.append(parseTrack(val.toObject()));
-            }
-            callback(std::move(tracks), {});
+            callback(parseJsonArray(arr, &SubsonicClient::parseTrack), {});
         });
 }
 
@@ -659,19 +613,11 @@ void SubsonicClient::search3(
                 return;
             }
             const QJsonObject result = payload.value(QStringLiteral("searchResult3")).toObject();
-            QVector<ArtistItem> artists;
-            for (const QJsonValue& val : result.value(QStringLiteral("artist")).toArray()) {
-                artists.append(parseArtist(val.toObject()));
-            }
-            QVector<AlbumItem> albums;
-            for (const QJsonValue& val : result.value(QStringLiteral("album")).toArray()) {
-                albums.append(parseAlbum(val.toObject()));
-            }
-            QVector<TrackItem> tracks;
-            for (const QJsonValue& val : result.value(QStringLiteral("song")).toArray()) {
-                tracks.append(parseTrack(val.toObject()));
-            }
-            callback(std::move(artists), std::move(albums), std::move(tracks), {});
+            callback(
+                parseJsonArray(result.value(QStringLiteral("artist")).toArray(), &SubsonicClient::parseArtist),
+                parseJsonArray(result.value(QStringLiteral("album")).toArray(), &SubsonicClient::parseAlbum),
+                parseJsonArray(result.value(QStringLiteral("song")).toArray(), &SubsonicClient::parseTrack),
+                {});
         });
 }
 
@@ -815,7 +761,7 @@ AlbumItem SubsonicClient::parseAlbum(const QJsonObject& obj) {
 
     const QString spineKey = a.id + QLatin1Char(':') + a.name;
     a.spineColor = MediaFormat::albumSpineColor(spineKey);
-    const uint32_t h = fnv1a32(spineKey.toUtf8());
+    const uint32_t h = MediaFormat::fnv1a32(spineKey.toUtf8());
     a.spineWidth = 36 + static_cast<int>(h % 14);
     a.spineHeight = 188 + static_cast<int>((h >> 4) % 28);
     return a;

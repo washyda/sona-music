@@ -1,8 +1,10 @@
 #include "test_core.h"
 
+#include "core/CoverColorExtractor.h"
 #include "core/CoverImageProvider.h"
 #include "core/LyricsController.h"
 #include "core/Models.h"
+#include "core/PlayerController.h"
 #include "core/SettingsStore.h"
 #include "core/SubsonicClient.h"
 
@@ -28,6 +30,44 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+
+namespace {
+TrackItem makeTestTrack(
+    const QString& id,
+    const QString& title,
+    int durationSec,
+    const QString& suffix = QStringLiteral("flac"),
+    int bitRate = 950,
+    bool starred = false) {
+    TrackItem t;
+    t.id = id;
+    t.title = title;
+    t.artist = QStringLiteral("Artist %1").arg(id);
+    t.artistId = QStringLiteral("ar-%1").arg(id);
+    t.album = QStringLiteral("Album %1").arg(id);
+    t.albumId = QStringLiteral("al-%1").arg(id);
+    t.coverArtId = QStringLiteral("cov-%1").arg(id);
+    t.durationSec = durationSec;
+    t.trackNumber = 2;
+    t.year = 2024;
+    t.bitRate = bitRate;
+    t.suffix = suffix;
+    t.starred = starred;
+    t.created = QStringLiteral("2024-06-15T12:00:00Z");
+    t.playCount = 7;
+    return t;
+}
+
+void sendHttpResponse(QTcpSocket* sock, const QByteArray& body, const QByteArray& contentType = "application/json") {
+    const QByteArray resp =
+        "HTTP/1.1 200 OK\r\nContent-Type: " + contentType
+        + "\r\nContent-Length: " + QByteArray::number(body.size())
+        + "\r\nConnection: close\r\n\r\n" + body;
+    sock->write(resp);
+    sock->flush();
+    sock->disconnectFromHost();
+}
+}  // namespace
 
 void SonaCoreTests::playlistGetAndArtistInitial() {
         static_assert(AlbumListModel::StarredRole == 267, "Keep RecordShelfView.qml StarredRole check in sync");
@@ -105,14 +145,7 @@ void SonaCoreTests::subsonicEncodingSanitizationAndEditorial() {
                         }
                         body = R"({"subsonic-response":{"status":"ok"}})";
                     }
-                    const QByteArray resp =
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                        + QByteArray::number(body.size())
-                        + "\r\nConnection: close\r\n\r\n"
-                        + body;
-                    sock->write(resp);
-                    sock->flush();
-                    sock->disconnectFromHost();
+                    sendHttpResponse(sock, body);
                 });
             }
         });
@@ -172,15 +205,8 @@ void SonaCoreTests::subsonicAsyncNoCredsAndMidParseDestroy() {
             if (QTcpSocket* sock = server.nextPendingConnection()) {
                 connect(sock, &QTcpSocket::readyRead, sock, [sock, &payloadSent, largePayload]() {
                     sock->readAll();
-                    const QByteArray resp =
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                        + QByteArray::number(largePayload.size())
-                        + "\r\nConnection: close\r\n\r\n"
-                        + largePayload;
-                    sock->write(resp);
-                    sock->flush();
                     payloadSent = true;
-                    sock->disconnectFromHost();
+                    sendHttpResponse(sock, largePayload);
                 });
             }
         });
@@ -307,14 +333,7 @@ void SonaCoreTests::lyricsInterludeAndStructuredEdgeCases() {
                     } else {
                         body = R"({"subsonic-response":{"status":"ok"}})";
                     }
-                    const QByteArray resp =
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                        + QByteArray::number(body.size())
-                        + "\r\nConnection: close\r\n\r\n"
-                        + body;
-                    sock->write(resp);
-                    sock->flush();
-                    sock->disconnectFromHost();
+                    sendHttpResponse(sock, body);
                 });
             }
         });
@@ -342,14 +361,7 @@ void SonaCoreTests::lyricsInterludeAndStructuredEdgeCases() {
                 connect(sock, &QTcpSocket::readyRead, sock, [sock]() {
                     const QByteArray body =
                         R"({"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"cueLine":[{"start":10000,"end":15000,"value":"A"},{"start":17500,"end":21000,"value":"B"},{"start":27500,"end":30000,"value":"C"}]}]}}})";
-                    const QByteArray resp =
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                        + QByteArray::number(body.size())
-                        + "\r\nConnection: close\r\n\r\n"
-                        + body;
-                    sock->write(resp);
-                    sock->flush();
-                    sock->disconnectFromHost();
+                    sendHttpResponse(sock, body);
                 });
             }
         });
@@ -414,14 +426,7 @@ void SonaCoreTests::coverCancelContractAndShutdownSafety() {
                 connect(sock, &QTcpSocket::readyRead, sock, [sock, &artRequests, pngBytes]() {
                     sock->readAll();
                     ++artRequests;
-                    const QByteArray resp =
-                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: "
-                        + QByteArray::number(pngBytes.size())
-                        + "\r\nConnection: close\r\n\r\n"
-                        + pngBytes;
-                    sock->write(resp);
-                    sock->flush();
-                    sock->disconnectFromHost();
+                    sendHttpResponse(sock, pngBytes, "image/png");
                 });
             }
         });
@@ -550,6 +555,282 @@ void SonaCoreTests::settingsStorePrivateStorageAndDebounce() {
             QVERIFY(ini.open(QIODevice::ReadOnly));
             QVERIFY(!ini.readAll().contains("inline-pw"));
         }
+}
+
+void SonaCoreTests::playbackStatePersistenceAndValidation() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cfgDir = QDir(dir.path()).filePath(QStringLiteral("SonaMusic"));
+        const QString playbackDir = QDir(cfgDir).filePath(QStringLiteral("playback"));
+        const QString serverUrl = QStringLiteral("https://music.example.com");
+        const QString alice = QStringLiteral("alice");
+        SettingsStore store(cfgDir);
+
+        SavedPlaybackState state;
+        state.queue = {
+            makeTestTrack(QStringLiteral("t1"), QStringLiteral("One"), 180),
+            makeTestTrack(QStringLiteral("t2"), QStringLiteral("Two"), 240, QStringLiteral("flac"), 950, true),
+            makeTestTrack(QStringLiteral("t3"), QStringLiteral("Three"), 200),
+        };
+        state.currentIndex = 1;
+        state.positionMs = 84200;
+
+        QVERIFY(store.savePlaybackState(serverUrl + QLatin1Char('/'), alice, state));
+
+#ifdef Q_OS_UNIX
+        struct stat st{};
+        QCOMPARE(::stat(QFile::encodeName(playbackDir).constData(), &st), 0);
+        QCOMPARE(static_cast<int>(st.st_mode & 0777), 0700);
+        const QFileInfoList files = QDir(playbackDir).entryInfoList(QDir::Files);
+        QCOMPARE(files.size(), 1);
+        QCOMPARE(::stat(QFile::encodeName(files.first().absoluteFilePath()).constData(), &st), 0);
+        QCOMPARE(static_cast<int>(st.st_mode & 0777), 0600);
+#endif
+
+        // Normalized URL and trimmed username match the same saved file
+        const SavedPlaybackState loaded = store.loadPlaybackState(serverUrl, QStringLiteral(" alice "));
+        QVERIFY(loaded.isValid());
+        QCOMPARE(loaded.queue.size(), 3);
+        QCOMPARE(loaded.currentIndex, 1);
+        QCOMPARE(loaded.positionMs, qint64(84200));
+        QCOMPARE(loaded.queue[1].id, QStringLiteral("t2"));
+        QCOMPARE(loaded.queue[1].title, QStringLiteral("Two"));
+        QCOMPARE(loaded.queue[1].artist, QStringLiteral("Artist t2"));
+        QCOMPARE(loaded.queue[1].albumId, QStringLiteral("al-t2"));
+        QCOMPARE(loaded.queue[1].coverArtId, QStringLiteral("cov-t2"));
+        QCOMPARE(loaded.queue[1].durationSec, 240);
+        QCOMPARE(loaded.queue[1].bitRate, 950);
+        QCOMPARE(loaded.queue[1].suffix, QStringLiteral("flac"));
+        QCOMPARE(loaded.queue[1].starred, true);
+        QCOMPARE(loaded.queue[1].durationText, QStringLiteral("4:00"));
+        QCOMPARE(loaded.queue[1].audioBadge, QStringLiteral("FLAC · 950k"));
+
+        // Account isolation
+        QVERIFY(!store.loadPlaybackState(serverUrl, QStringLiteral("bob")).isValid());
+        QVERIFY(!store.loadPlaybackState(QStringLiteral("https://other.example.com"), alice).isValid());
+
+        // Tail position clamping avoids instant EOF on resume
+        SavedPlaybackState nearEnd = state;
+        nearEnd.positionMs = 239800;
+        QVERIFY(store.savePlaybackState(serverUrl, alice, nearEnd));
+        QCOMPARE(store.loadPlaybackState(serverUrl, alice).positionMs, qint64(239000));
+
+        SavedPlaybackState pastEnd = state;
+        pastEnd.positionMs = 240500;
+        QVERIFY(store.savePlaybackState(serverUrl, alice, pastEnd));
+        QCOMPARE(store.loadPlaybackState(serverUrl, alice).positionMs, qint64(0));
+
+        // Large queues preserve a window centered around currentIndex
+        SavedPlaybackState large;
+        large.queue.reserve(2200);
+        for (int i = 0; i < 2200; ++i) {
+            large.queue.append(makeTestTrack(QStringLiteral("big-%1").arg(i), QStringLiteral("Song %1").arg(i), 180));
+        }
+        large.currentIndex = 2150;
+        large.positionMs = 31000;
+        QVERIFY(store.savePlaybackState(serverUrl, alice, large));
+        const SavedPlaybackState loadedLarge = store.loadPlaybackState(serverUrl, alice);
+        QVERIFY(loadedLarge.isValid());
+        QCOMPARE(loadedLarge.queue.size(), 2000);
+        QCOMPARE(loadedLarge.queue[loadedLarge.currentIndex].id, QStringLiteral("big-2150"));
+        QCOMPARE(loadedLarge.positionMs, qint64(31000));
+
+#ifdef Q_OS_UNIX
+        // Reject world-readable playback state file
+        const QString playbackFile = QDir(playbackDir).entryInfoList(QDir::Files).first().absoluteFilePath();
+        QCOMPARE(::chmod(QFile::encodeName(playbackFile).constData(), 0644), 0);
+        QVERIFY(!store.loadPlaybackState(serverUrl, alice).isValid());
+        QCOMPARE(::chmod(QFile::encodeName(playbackFile).constData(), 0600), 0);
+        QVERIFY(store.loadPlaybackState(serverUrl, alice).isValid());
+#endif
+
+        // forgetSavedCredentials clears both credentials and saved playback state for that account
+        store.saveCredentials(serverUrl, alice, QStringLiteral("pw"));
+        QVERIFY(store.loadPlaybackState(serverUrl, alice).isValid());
+        store.forgetSavedCredentials();
+        QVERIFY(!store.loadPlaybackState(serverUrl, alice).isValid());
+
+        // Non-durable atomic checkpoint write persists cleanly
+        QVERIFY(store.savePlaybackState(serverUrl, alice, state, false));
+        QCOMPARE(store.loadPlaybackState(serverUrl, alice).positionMs, qint64(84200));
+
+        // Corrupt JSON, unsupported version, and malformed queue entry fallback handling
+        const QString savedFile = QDir(playbackDir).entryInfoList(QDir::Files).first().absoluteFilePath();
+        auto overwritePrivateJson = [&savedFile](const QByteArray& raw) {
+            QFile f(savedFile);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(f.write(raw), raw.size());
+            f.close();
+#ifdef Q_OS_UNIX
+            QCOMPARE(::chmod(QFile::encodeName(savedFile).constData(), 0600), 0);
+#endif
+        };
+
+        overwritePrivateJson("{not-valid-json");
+        QVERIFY(!store.loadPlaybackState(serverUrl, alice).isValid());
+
+        overwritePrivateJson(R"({"version":99,"currentIndex":0,"positionMs":1000,"queue":[{"id":"t1","title":"One","durationSec":180}]})");
+        QVERIFY(!store.loadPlaybackState(serverUrl, alice).isValid());
+
+        // Bad entry before currentIndex shifts resolved index while preserving positionMs for matching currentTrackId
+        overwritePrivateJson(
+            R"({"version":1,"currentIndex":1,"currentTrackId":"t2","positionMs":42000,"queue":[{"id":"","title":"Bad"},{"id":"t2","title":"Two","durationSec":240}]})");
+        const SavedPlaybackState shifted = store.loadPlaybackState(serverUrl, alice);
+        QVERIFY(shifted.isValid());
+        QCOMPARE(shifted.queue.size(), 1);
+        QCOMPARE(shifted.currentIndex, 0);
+        QCOMPARE(shifted.queue[0].id, QStringLiteral("t2"));
+        QCOMPARE(shifted.positionMs, qint64(42000));
+
+        // Falling back to a different track resets positionMs to 0 instead of reusing the missing track's position
+        overwritePrivateJson(
+            R"({"version":1,"currentIndex":1,"currentTrackId":"missing","positionMs":55000,"queue":[{"id":"t1","title":"One","durationSec":180},{"id":"","title":"Broken"}]})");
+        const SavedPlaybackState fallback = store.loadPlaybackState(serverUrl, alice);
+        QVERIFY(fallback.isValid());
+        QCOMPARE(fallback.queue.size(), 1);
+        QCOMPARE(fallback.currentIndex, 0);
+        QCOMPARE(fallback.queue[0].id, QStringLiteral("t1"));
+        QCOMPARE(fallback.positionMs, qint64(0));
+}
+
+void SonaCoreTests::playerControllerSaveAndRestoreSession() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cfgDir = QDir(dir.path()).filePath(QStringLiteral("SonaMusic"));
+        const QString cacheDir = QDir(dir.path()).filePath(QStringLiteral("Cache"));
+        const QString alice = QStringLiteral("alice");
+        const QString bob = QStringLiteral("bob");
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        QList<QByteArray> streamReqs;
+        QList<QByteArray> scrobbleReqs;
+        connect(&server, &QTcpServer::newConnection, &server, [&server, &streamReqs, &scrobbleReqs]() {
+            while (QTcpSocket* sock = server.nextPendingConnection()) {
+                connect(sock, &QTcpSocket::readyRead, sock, [sock, &streamReqs, &scrobbleReqs]() {
+                    const QByteArray req = sock->readAll();
+                    QByteArray body = R"({"subsonic-response":{"status":"ok"}})";
+                    QByteArray contentType = "application/json";
+                    if (req.contains("/rest/stream.view")) {
+                        streamReqs.append(req);
+                        contentType = "audio/mpeg";
+                        body = QByteArray(128, '\0');
+                    } else if (req.contains("/rest/scrobble.view")) {
+                        scrobbleReqs.append(req);
+                    } else if (req.contains("/rest/getSimilarSongs2.view")) {
+                        body = R"({"subsonic-response":{"status":"ok","similarSongs2":{"song":[]}}})";
+                    } else if (req.contains("/rest/getLyricsBySongId.view")) {
+                        body = R"({"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[]}}})";
+                    }
+                    sendHttpResponse(sock, body, contentType);
+                });
+            }
+        });
+
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+        SettingsStore settings(cfgDir);
+        SubsonicClient client;
+        client.setCredentials(baseUrl, alice, QStringLiteral("secret"));
+        CoverImageProvider coverProvider(&client, cacheDir);
+        CoverColorExtractor colorExtractor(&coverProvider);
+        LyricsController lyrics(&client);
+
+        TrackListModel source;
+        source.setItems({
+            makeTestTrack(QStringLiteral("t1"), QStringLiteral("Track One"), 180, QStringLiteral("flac"), 900),
+            makeTestTrack(QStringLiteral("t2"), QStringLiteral("Track Two"), 200, QStringLiteral("flac"), 950),
+            makeTestTrack(QStringLiteral("t3"), QStringLiteral("Track Three"), 210, QStringLiteral("mp3"), 320),
+        });
+
+        // Session 1: play track #2, seek to 67.5s, then disconnect (credentials cleared before resetForDisconnect)
+        {
+            PlayerController player(&client, &settings, &lyrics, &colorExtractor, &coverProvider);
+            player.playFromModel(&source, 1);
+            QTRY_VERIFY(!scrobbleReqs.isEmpty());
+            QTRY_VERIFY(!streamReqs.isEmpty());
+            player.seekMs(67500);
+            QCOMPARE(player.currentTrackId(), QStringLiteral("t2"));
+            QCOMPARE(player.positionMs(), qint64(67500));
+
+            client.clearCredentials();
+            player.resetForDisconnect();
+            QVERIFY(!player.hasTrack());
+            QCOMPARE(player.queueModel()->count(), 0);
+        }
+        QTest::qWait(50);
+
+        const SavedPlaybackState persisted = settings.loadPlaybackState(baseUrl, alice);
+        QVERIFY(persisted.isValid());
+        QCOMPARE(persisted.queue.size(), 3);
+        QCOMPARE(persisted.currentIndex, 1);
+        QCOMPARE(persisted.positionMs, qint64(67500));
+
+        // Session 2 (different user): must not see alice's playback state
+        client.setCredentials(baseUrl, bob, QStringLiteral("other"));
+        {
+            PlayerController bobPlayer(&client, &settings, &lyrics, &colorExtractor, &coverProvider);
+            bobPlayer.restoreSavedPlaybackState();
+            QVERIFY(!bobPlayer.hasTrack());
+            QCOMPARE(bobPlayer.queueModel()->count(), 0);
+        }
+
+        // Session 3 (alice reconnects): restores paused at 67.5s without now-playing scrobble or stream fetch
+        streamReqs.clear();
+        scrobbleReqs.clear();
+        client.setCredentials(baseUrl, alice, QStringLiteral("secret"));
+        {
+            PlayerController restored(&client, &settings, &lyrics, &colorExtractor, &coverProvider);
+            restored.restoreSavedPlaybackState();
+
+            QVERIFY(restored.hasTrack());
+            QCOMPARE(restored.queueModel()->count(), 3);
+            QCOMPARE(restored.currentIndex(), 1);
+            QCOMPARE(restored.currentTrackId(), QStringLiteral("t2"));
+            QCOMPARE(restored.currentTitle(), QStringLiteral("Track Two"));
+            QCOMPARE(restored.currentAudioBadge(), QStringLiteral("FLAC · 950k"));
+            QCOMPARE(restored.positionMs(), qint64(67500));
+            QVERIFY(!restored.playing());
+            QVERIFY(!restored.currentStarred());
+
+            // Calling restore again in the same session is a no-op
+            restored.restoreSavedPlaybackState();
+            QCOMPARE(restored.positionMs(), qint64(67500));
+
+            // Starred sync updates restored queue metadata
+            restored.syncStarredSet({QStringLiteral("t2")});
+            QVERIFY(restored.currentStarred());
+
+            // Seeking while paused in MP3 transcoding mode updates target position without opening a stream
+            settings.setAudioFormat(QStringLiteral("mp3"));
+            restored.seekMs(91000);
+            QCOMPARE(restored.positionMs(), qint64(91000));
+            QVERIFY(!restored.playing());
+            QTest::qWait(50);
+            QCOMPARE(streamReqs.size(), 0);
+            QCOMPARE(scrobbleReqs.size(), 0);
+
+            // Pressing play resumes from 91s with timeOffset=91 and reports Now Playing
+            restored.togglePlayPause();
+            QTRY_VERIFY(!scrobbleReqs.isEmpty());
+            QVERIFY2(scrobbleReqs.last().contains("submission=false"), scrobbleReqs.last().constData());
+            QTRY_VERIFY(!streamReqs.isEmpty());
+            QVERIFY2(streamReqs.last().contains("id=t2"), streamReqs.last().constData());
+            QVERIFY2(streamReqs.last().contains("timeOffset=91"), streamReqs.last().constData());
+
+            // Switching SubsonicClient credentials while alice's track is still loaded must not contaminate bob
+            client.setCredentials(baseUrl, bob, QStringLiteral("other"));
+            restored.restoreSavedPlaybackState();
+            restored.flushPlaybackState();
+            QVERIFY(!settings.loadPlaybackState(baseUrl, bob).isValid());
+        }
+
+        // Destructor flushes updated position (91s) and synced starred flag to alice only
+        const SavedPlaybackState afterDestruct = settings.loadPlaybackState(baseUrl, alice);
+        QVERIFY(afterDestruct.isValid());
+        QCOMPARE(afterDestruct.currentIndex, 1);
+        QCOMPARE(afterDestruct.positionMs, qint64(91000));
+        QVERIFY(afterDestruct.queue[1].starred);
+        QVERIFY(!settings.loadPlaybackState(baseUrl, bob).isValid());
 }
 
 QTEST_MAIN(SonaCoreTests)

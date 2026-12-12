@@ -20,17 +20,6 @@ Rectangle {
         color: Theme.borderSubtle
     }
 
-    function formatPreviewMs(ms) {
-        const totalSec = Math.max(0, Math.floor(ms / 1000))
-        const h = Math.floor(totalSec / 3600)
-        const m = Math.floor((totalSec % 3600) / 60)
-        const s = totalSec % 60
-        const ss = (s < 10 ? "0" : "") + s
-        if (h > 0)
-            return h + ":" + (m < 10 ? "0" : "") + m + ":" + ss
-        return m + ":" + ss
-    }
-
     Connections {
         target: playerController
         function onTrackChanged() {
@@ -119,9 +108,7 @@ Rectangle {
             RoundedImage {
                 anchors.fill: parent
                 radius: 10
-                source: playerController.currentCoverId.length > 0
-                    ? ("image://cover/" + encodeURIComponent(playerController.currentCoverId) + "?size=128")
-                    : ""
+                source: Theme.coverUrl(playerController.currentCoverId, 128)
                 sourceSizeWidth: 128
                 fallbackIcon: "disc"
                 fallbackIconSize: 20
@@ -263,28 +250,17 @@ Rectangle {
             }
         }
 
-        Item {
+        IconButton {
             width: 30
             height: 30
             anchors.verticalCenter: parent.verticalCenter
             visible: playerController.hasTrack
-            scale: heartHover.pressed ? 0.85 : (heartHover.containsMouse ? 1.12 : 1.0)
-            Behavior on scale { NumberAnimation { duration: 120 } }
-
-            Icon {
-                anchors.centerIn: parent
-                name: playerController.currentStarred ? "heart-filled" : "heart"
-                size: 16
-                color: playerController.currentStarred ? Theme.heartColor : Theme.textSecondary
-            }
-
-            MouseArea {
-                id: heartHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: libraryController.toggleStarSong(playerController.currentTrackId)
-            }
+            hoverScale: 1.12
+            pressedScale: 0.85
+            scaleDuration: 120
+            iconName: playerController.currentStarred ? "heart-filled" : "heart"
+            iconColor: playerController.currentStarred ? Theme.heartColor : Theme.textSecondary
+            onClicked: libraryController.toggleStarSong(playerController.currentTrackId)
         }
     }
 
@@ -292,132 +268,66 @@ Rectangle {
         anchors.centerIn: parent
         spacing: 14
 
-        Rectangle {
+        IconButton {
             anchors.verticalCenter: parent.verticalCenter
-            width: 32
-            height: 32
-            radius: 10
-            color: shuffleHover.containsMouse ? Theme.bgCardHover : "transparent"
-            scale: shuffleHover.pressed ? 0.90 : 1.0
-            Behavior on scale { NumberAnimation { duration: 90 } }
-
-            Icon {
-                anchors.centerIn: parent
-                name: "shuffle"
-                size: 15
-                color: playerController.shuffle ? Theme.accent : Theme.textSecondary
-            }
-
-            MouseArea {
-                id: shuffleHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: playerController.toggleShuffle()
-            }
+            hoverColor: Theme.bgCardHover
+            pressedScale: 0.90
+            iconName: "shuffle"
+            iconSize: 15
+            iconColor: playerController.shuffle ? Theme.accent : Theme.textSecondary
+            onClicked: playerController.toggleShuffle()
         }
 
-        Rectangle {
+        IconButton {
             anchors.verticalCenter: parent.verticalCenter
             width: 36
             height: 36
             radius: 18
-            color: prevHover.containsMouse ? Theme.bgCardHover : "transparent"
-            scale: prevHover.pressed ? 0.90 : 1.0
-            Behavior on scale { NumberAnimation { duration: 90 } }
-
-            Icon {
-                anchors.centerIn: parent
-                name: "skip-back"
-                size: 18
-                color: Theme.textPrimary
-            }
-
-            MouseArea {
-                id: prevHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: playerController.previous()
-            }
+            hoverColor: Theme.bgCardHover
+            pressedScale: 0.90
+            iconName: "skip-back"
+            iconSize: 18
+            onClicked: playerController.previous()
         }
 
-        Rectangle {
+        IconButton {
             anchors.verticalCenter: parent.verticalCenter
             width: 42
             height: 42
             radius: 21
-            color: playHover.containsMouse ? Theme.accentSoft : Theme.accent
-            scale: playHover.pressed ? 0.92 : (playHover.containsMouse ? 1.06 : 1.0)
-
-            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-            Behavior on color { ColorAnimation { duration: 120 } }
-
-            Icon {
-                anchors.centerIn: parent
-                anchors.horizontalCenterOffset: playerController.playing ? 0 : 1
-                name: playerController.playing ? "pause" : "play"
-                size: 18
-                color: "#FFFFFF"
-            }
-
-            MouseArea {
-                id: playHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: playerController.togglePlayPause()
-            }
+            bgColor: Theme.accent
+            hoverColor: Theme.accentSoft
+            hoverScale: 1.06
+            pressedScale: 0.92
+            scaleDuration: 120
+            animateColor: true
+            iconName: playerController.playing ? "pause" : "play"
+            iconSize: 18
+            iconColor: "#FFFFFF"
+            iconXOffset: playerController.playing ? 0 : 1
+            onClicked: playerController.togglePlayPause()
         }
 
-        Rectangle {
+        IconButton {
             anchors.verticalCenter: parent.verticalCenter
             width: 36
             height: 36
             radius: 18
-            color: nextHover.containsMouse ? Theme.bgCardHover : "transparent"
-            scale: nextHover.pressed ? 0.90 : 1.0
-            Behavior on scale { NumberAnimation { duration: 90 } }
-
-            Icon {
-                anchors.centerIn: parent
-                name: "skip-forward"
-                size: 18
-                color: Theme.textPrimary
-            }
-
-            MouseArea {
-                id: nextHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: playerController.next()
-            }
+            hoverColor: Theme.bgCardHover
+            pressedScale: 0.90
+            iconName: "skip-forward"
+            iconSize: 18
+            onClicked: playerController.next()
         }
 
-        Rectangle {
+        IconButton {
             anchors.verticalCenter: parent.verticalCenter
-            width: 32
-            height: 32
-            radius: 10
-            color: repeatHover.containsMouse ? Theme.bgCardHover : "transparent"
-            scale: repeatHover.pressed ? 0.90 : 1.0
-            Behavior on scale { NumberAnimation { duration: 90 } }
-
-            Icon {
-                anchors.centerIn: parent
-                name: playerController.repeatMode === 2 ? "repeat-1" : "repeat"
-                size: 15
-                color: playerController.repeatMode === 0 ? Theme.textSecondary : Theme.accent
-            }
-
-            MouseArea {
-                id: repeatHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: playerController.cycleRepeat()
-            }
+            hoverColor: Theme.bgCardHover
+            pressedScale: 0.90
+            iconName: playerController.repeatMode === 2 ? "repeat-1" : "repeat"
+            iconSize: 15
+            iconColor: playerController.repeatMode === 0 ? Theme.textSecondary : Theme.accent
+            onClicked: playerController.cycleRepeat()
         }
     }
 
@@ -431,57 +341,31 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             visible: playerController.hasTrack
             text: (seekStrip.draggingSameTrack
-                ? root.formatPreviewMs(seekDrag.dragFraction * playerController.durationMs)
+                ? Theme.formatDurationMs(seekDrag.dragFraction * playerController.durationMs)
                 : playerController.positionText) + " / " + playerController.durationText
             color: Theme.textMuted
             font.pixelSize: 12
             font.family: "monospace"
         }
 
-        Rectangle {
+        IconButton {
             anchors.verticalCenter: parent.verticalCenter
-            width: 32
-            height: 32
             radius: 9
-            color: queueHover.containsMouse ? Theme.bgCardHover : "transparent"
-
-            Icon {
-                anchors.centerIn: parent
-                name: "list-music"
-                size: 16
-                color: Theme.textSecondary
-            }
-
-            MouseArea {
-                id: queueHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.openQueue()
-            }
+            hoverColor: Theme.bgCardHover
+            iconName: "list-music"
+            iconColor: Theme.textSecondary
+            onClicked: root.openQueue()
         }
 
-        Rectangle {
+        IconButton {
             anchors.verticalCenter: parent.verticalCenter
             width: 30
             height: 30
             radius: 9
-            color: muteHover.containsMouse ? Theme.bgCardHover : "transparent"
-
-            Icon {
-                anchors.centerIn: parent
-                name: (playerController.muted || playerController.volume <= 0.01) ? "volume-x" : "volume-2"
-                size: 16
-                color: Theme.textSecondary
-            }
-
-            MouseArea {
-                id: muteHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: playerController.toggleMute()
-            }
+            hoverColor: Theme.bgCardHover
+            iconName: (playerController.muted || playerController.volume <= 0.01) ? "volume-x" : "volume-2"
+            iconColor: Theme.textSecondary
+            onClicked: playerController.toggleMute()
         }
 
         Item {
@@ -532,28 +416,14 @@ Rectangle {
             }
         }
 
-        Rectangle {
+        IconButton {
             anchors.verticalCenter: parent.verticalCenter
-            width: 32
-            height: 32
             radius: 9
-            color: expandHover.containsMouse ? Theme.bgCardHover : "transparent"
-
-            Icon {
-                anchors.centerIn: parent
-                name: "chevron-down"
-                rotation: 180
-                size: 16
-                color: Theme.textSecondary
-            }
-
-            MouseArea {
-                id: expandHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.openNowPlaying()
-            }
+            hoverColor: Theme.bgCardHover
+            iconName: "chevron-down"
+            iconRotation: 180
+            iconColor: Theme.textSecondary
+            onClicked: root.openNowPlaying()
         }
     }
 }

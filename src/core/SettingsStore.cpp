@@ -5,6 +5,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRandomGenerator>
 #include <QSaveFile>
 #include <QSettings>
@@ -25,6 +28,74 @@ namespace {
 
 constexpr int kVolumeSyncDebounceMs = 300;
 constexpr qint64 kMaxCredentialBytes = 16 * 1024;
+constexpr qint64 kMaxPlaybackStateBytes = 8 * 1024 * 1024;
+constexpr int kPlaybackStateVersion = 1;
+constexpr int kMaxSavedQueueTracks = 2000;
+constexpr qint64 kMaxSavedPositionMs = 24LL * 3600 * 1000;
+
+QString accountDigestHex(const QString& url, const QString& username) {
+    QByteArray material = url.toUtf8();
+    material.append('\0');
+    material.append(username.toUtf8());
+    return QString::fromLatin1(QCryptographicHash::hash(material, QCryptographicHash::Sha256).toHex());
+}
+
+QJsonObject serializeTrackItem(const TrackItem& track) {
+    return {
+        {QStringLiteral("id"), track.id},
+        {QStringLiteral("title"), track.title},
+        {QStringLiteral("artist"), track.artist},
+        {QStringLiteral("artistId"), track.artistId},
+        {QStringLiteral("album"), track.album},
+        {QStringLiteral("albumId"), track.albumId},
+        {QStringLiteral("coverArtId"), track.coverArtId},
+        {QStringLiteral("durationSec"), std::max(0, track.durationSec)},
+        {QStringLiteral("trackNumber"), std::max(0, track.trackNumber)},
+        {QStringLiteral("year"), std::max(0, track.year)},
+        {QStringLiteral("bitRate"), std::max(0, track.bitRate)},
+        {QStringLiteral("suffix"), track.suffix},
+        {QStringLiteral("starred"), track.starred},
+        {QStringLiteral("created"), track.created},
+        {QStringLiteral("playCount"), std::max(0, track.playCount)},
+    };
+}
+
+bool deserializeTrackItem(const QJsonObject& obj, TrackItem* out) {
+    if (!out) {
+        return false;
+    }
+    const QString id = obj.value(QStringLiteral("id")).toString();
+    if (id.isEmpty()) {
+        return false;
+    }
+    TrackItem t;
+    t.id = id;
+    t.title = obj.value(QStringLiteral("title")).toString();
+    t.artist = obj.value(QStringLiteral("artist")).toString();
+    if (t.artist.isEmpty()) {
+        t.artist = QStringLiteral("未知艺术家");
+    }
+    t.artistId = obj.value(QStringLiteral("artistId")).toString();
+    t.album = obj.value(QStringLiteral("album")).toString();
+    t.albumId = obj.value(QStringLiteral("albumId")).toString();
+    t.coverArtId = obj.value(QStringLiteral("coverArtId")).toString();
+    if (t.coverArtId.isEmpty()) {
+        t.coverArtId = t.albumId;
+    }
+    t.durationSec = std::max(0, obj.value(QStringLiteral("durationSec")).toInt(0));
+    t.trackNumber = std::max(0, obj.value(QStringLiteral("trackNumber")).toInt(0));
+    t.year = std::max(0, obj.value(QStringLiteral("year")).toInt(0));
+    t.bitRate = std::max(0, obj.value(QStringLiteral("bitRate")).toInt(0));
+    t.suffix = obj.value(QStringLiteral("suffix")).toString();
+    t.starred = obj.value(QStringLiteral("starred")).toBool(false);
+    t.created = obj.value(QStringLiteral("created")).toString();
+    t.playCount = std::max(0, obj.value(QStringLiteral("playCount")).toInt(0));
+    t.monthGroup = MediaFormat::extractMonthGroup(t.created, t.year);
+    t.durationText = MediaFormat::formatDuration(t.durationSec);
+    t.audioBadge = MediaFormat::formatAudioBadge(t.suffix, t.bitRate);
+    *out = std::move(t);
+    return true;
+}
 
 QString sanitizeThemeMode(const QString& mode) {
     if (mode == QLatin1String("dark") || mode == QLatin1String("light") || mode == QLatin1String("system")) {
@@ -74,7 +145,7 @@ QString createUniqueTempPath(const QString& dirPath, const QString& prefix) {
     return QDir(dirPath).filePath(QStringLiteral(".%1.%2.tmp").arg(prefix).arg(token, 16, 16, QLatin1Char('0')));
 }
 
-bool writePrivateFileAtomic(const QString& filePath, const QByteArray& bytes) {
+bool writePrivateFileAtomic(const QString& filePath, const QByteArray& bytes, bool syncToDisk = true) {
     const QFileInfo fi(filePath);
     const QString parentDir = fi.absolutePath();
     if (!ensurePrivateDir(parentDir)) {
@@ -109,7 +180,7 @@ bool writePrivateFileAtomic(const QString& filePath, const QByteArray& bytes) {
         ptr += written;
         remaining -= written;
     }
-    if (::fsync(fd) != 0) {
+    if (syncToDisk && ::fsync(fd) != 0) {
         ::close(fd);
         ::unlink(tmpEnc.constData());
         return false;
@@ -124,6 +195,7 @@ bool writePrivateFileAtomic(const QString& filePath, const QByteArray& bytes) {
     }
     return true;
 #else
+    Q_UNUSED(syncToDisk);
     QSaveFile file(filePath);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly)) {
@@ -141,8 +213,8 @@ bool writePrivateFileAtomic(const QString& filePath, const QByteArray& bytes) {
 #endif
 }
 
-bool readPrivateFile(const QString& filePath, QByteArray* outBytes) {
-    if (!outBytes) {
+bool readPrivateFile(const QString& filePath, QByteArray* outBytes, qint64 maxBytes = kMaxCredentialBytes) {
+    if (!outBytes || maxBytes <= 0) {
         return false;
     }
     outBytes->clear();
@@ -154,13 +226,13 @@ bool readPrivateFile(const QString& filePath, QByteArray* outBytes) {
     }
     struct stat st{};
     if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid()
-        || (st.st_mode & 0077) != 0 || st.st_size < 0 || st.st_size > kMaxCredentialBytes) {
+        || (st.st_mode & 0077) != 0 || st.st_size < 0 || st.st_size > maxBytes) {
         ::close(fd);
         return false;
     }
     QByteArray buf;
     buf.reserve(static_cast<qsizetype>(st.st_size));
-    char chunk[1024];
+    char chunk[8192];
     for (;;) {
         const ssize_t n = ::read(fd, chunk, sizeof(chunk));
         if (n < 0) {
@@ -173,7 +245,7 @@ bool readPrivateFile(const QString& filePath, QByteArray* outBytes) {
         if (n == 0) {
             break;
         }
-        if (buf.size() + n > kMaxCredentialBytes) {
+        if (buf.size() + n > maxBytes) {
             ::close(fd);
             return false;
         }
@@ -184,7 +256,7 @@ bool readPrivateFile(const QString& filePath, QByteArray* outBytes) {
     return true;
 #else
     QFile f(filePath);
-    if (!f.open(QIODevice::ReadOnly) || f.size() > kMaxCredentialBytes) {
+    if (!f.open(QIODevice::ReadOnly) || f.size() > maxBytes) {
         return false;
     }
     *outBytes = f.readAll();
@@ -287,12 +359,19 @@ SettingsStore::~SettingsStore() {
 }
 
 QString SettingsStore::credentialPathFor(const QString& url, const QString& username) const {
-    QByteArray material = url.toUtf8();
-    material.append('\0');
-    material.append(username.toUtf8());
-    const QByteArray digest = QCryptographicHash::hash(material, QCryptographicHash::Sha256).toHex();
-    const QString credDir = QDir(m_configDir).filePath(QStringLiteral("credentials"));
-    return QDir(credDir).filePath(QString::fromLatin1(digest) + QStringLiteral(".cred"));
+    return QDir(QDir(m_configDir).filePath(QStringLiteral("credentials")))
+        .filePath(accountDigestHex(url, username) + QStringLiteral(".cred"));
+}
+
+QString SettingsStore::playbackStatePathFor(const QString& url, const QString& username) const {
+    bool validUrl = false;
+    const QString normalized = normalizeServerUrl(url, &validUrl);
+    const QString cleanUser = username.trimmed();
+    if (!validUrl || cleanUser.isEmpty()) {
+        return {};
+    }
+    return QDir(QDir(m_configDir).filePath(QStringLiteral("playback")))
+        .filePath(accountDigestHex(normalized, cleanUser) + QStringLiteral(".json"));
 }
 
 bool SettingsStore::persistSettingsAtomically() const {
@@ -465,6 +544,7 @@ void SettingsStore::forgetSavedCredentials() {
     m_dirty = !persistSettingsAtomically();
     if (!prevUrl.isEmpty() && !prevUser.isEmpty()) {
         QFile::remove(credentialPathFor(prevUrl, prevUser));
+        clearPlaybackState(prevUrl, prevUser);
     }
     if (!m_dirty) {
         clearLegacyCredentials();
@@ -475,52 +555,23 @@ void SettingsStore::forgetSavedCredentials() {
 }
 
 void SettingsStore::setThemeMode(const QString& mode) {
-    const QString sanitized = sanitizeThemeMode(mode);
-    if (m_themeMode == sanitized) {
-        return;
-    }
-    m_themeMode = sanitized;
-    m_dirty = !persistSettingsAtomically();
-    emit themeModeChanged();
+    updatePersistedSetting(m_themeMode, sanitizeThemeMode(mode), &SettingsStore::themeModeChanged);
 }
 
 void SettingsStore::setAccentPreset(const QString& preset) {
-    const QString sanitized = sanitizeAccentPreset(preset);
-    if (m_accentPreset == sanitized) {
-        return;
-    }
-    m_accentPreset = sanitized;
-    m_dirty = !persistSettingsAtomically();
-    emit accentPresetChanged();
+    updatePersistedSetting(m_accentPreset, sanitizeAccentPreset(preset), &SettingsStore::accentPresetChanged);
 }
 
 void SettingsStore::setDynamicBackground(bool enabled) {
-    if (m_dynamicBackground == enabled) {
-        return;
-    }
-    m_dynamicBackground = enabled;
-    m_dirty = !persistSettingsAtomically();
-    emit dynamicBackgroundChanged();
+    updatePersistedSetting(m_dynamicBackground, enabled, &SettingsStore::dynamicBackgroundChanged);
 }
 
 void SettingsStore::setAudioFormat(const QString& format) {
-    const QString sanitized = sanitizeAudioFormat(format);
-    if (m_audioFormat == sanitized) {
-        return;
-    }
-    m_audioFormat = sanitized;
-    m_dirty = !persistSettingsAtomically();
-    emit audioFormatChanged();
+    updatePersistedSetting(m_audioFormat, sanitizeAudioFormat(format), &SettingsStore::audioFormatChanged);
 }
 
 void SettingsStore::setMaxBitRate(int bitRate) {
-    const int normalized = (bitRate <= 0) ? 0 : bitRate;
-    if (m_maxBitRate == normalized) {
-        return;
-    }
-    m_maxBitRate = normalized;
-    m_dirty = !persistSettingsAtomically();
-    emit maxBitRateChanged();
+    updatePersistedSetting(m_maxBitRate, std::max(0, bitRate), &SettingsStore::maxBitRateChanged);
 }
 
 void SettingsStore::setVolume(double volume) {
@@ -537,20 +588,157 @@ void SettingsStore::setVolume(double volume) {
 }
 
 void SettingsStore::setShuffle(bool shuffle) {
-    if (m_shuffle == shuffle) {
-        return;
-    }
-    m_shuffle = shuffle;
-    m_dirty = !persistSettingsAtomically();
-    emit shuffleChanged();
+    updatePersistedSetting(m_shuffle, shuffle, &SettingsStore::shuffleChanged);
 }
 
 void SettingsStore::setRepeatMode(int mode) {
-    const int clamped = std::clamp(mode, 0, 2);
-    if (m_repeatMode == clamped) {
-        return;
+    updatePersistedSetting(m_repeatMode, std::clamp(mode, 0, 2), &SettingsStore::repeatModeChanged);
+}
+
+SavedPlaybackState SettingsStore::loadPlaybackState(const QString& serverUrl, const QString& username) const {
+    const QString path = playbackStatePathFor(serverUrl, username);
+    if (path.isEmpty()) {
+        return {};
     }
-    m_repeatMode = clamped;
-    m_dirty = !persistSettingsAtomically();
-    emit repeatModeChanged();
+    QByteArray bytes;
+    if (!readPrivateFile(path, &bytes, kMaxPlaybackStateBytes)) {
+        return {};
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(bytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        return {};
+    }
+
+    const QJsonObject root = doc.object();
+    if (root.value(QStringLiteral("version")).toInt(0) != kPlaybackStateVersion) {
+        return {};
+    }
+
+    const QJsonArray queueArr = root.value(QStringLiteral("queue")).toArray();
+    if (queueArr.isEmpty()) {
+        return {};
+    }
+
+    const int rawCurrentIndex = root.value(QStringLiteral("currentIndex")).toInt(-1);
+    const QString savedCurrentTrackId = root.value(QStringLiteral("currentTrackId")).toString();
+
+    SavedPlaybackState state;
+    const int limit = std::min<int>(queueArr.size(), kMaxSavedQueueTracks);
+    state.queue.reserve(limit);
+    int resolvedIndex = -1;
+    for (int i = 0; i < limit; ++i) {
+        const QJsonValue val = queueArr.at(i);
+        if (!val.isObject()) {
+            continue;
+        }
+        TrackItem item;
+        if (!deserializeTrackItem(val.toObject(), &item)) {
+            continue;
+        }
+        if (i == rawCurrentIndex) {
+            resolvedIndex = state.queue.size();
+        }
+        state.queue.append(std::move(item));
+    }
+    if (state.queue.isEmpty()) {
+        return {};
+    }
+
+    bool matchedSavedTrack = (resolvedIndex >= 0)
+        && (savedCurrentTrackId.isEmpty() || state.queue.at(resolvedIndex).id == savedCurrentTrackId);
+    if (!matchedSavedTrack && !savedCurrentTrackId.isEmpty()) {
+        for (int i = 0; i < state.queue.size(); ++i) {
+            if (state.queue.at(i).id == savedCurrentTrackId) {
+                resolvedIndex = i;
+                matchedSavedTrack = true;
+                break;
+            }
+        }
+    }
+    if (resolvedIndex < 0) {
+        if (rawCurrentIndex < 0) {
+            return {};
+        }
+        resolvedIndex = std::clamp(rawCurrentIndex, 0, static_cast<int>(state.queue.size()) - 1);
+    }
+
+    qint64 posMs = 0;
+    if (matchedSavedTrack) {
+        const double rawPos = root.value(QStringLiteral("positionMs")).toDouble(0.0);
+        if (std::isfinite(rawPos) && rawPos > 0.0) {
+            posMs = static_cast<qint64>(std::llround(std::min(rawPos, static_cast<double>(kMaxSavedPositionMs))));
+        }
+        const qint64 trackDurMs = static_cast<qint64>(state.queue.at(resolvedIndex).durationSec) * 1000;
+        if (trackDurMs > 0) {
+            if (posMs >= trackDurMs) {
+                posMs = 0;
+            } else if (trackDurMs > 1000 && posMs > trackDurMs - 1000) {
+                posMs = trackDurMs - 1000;
+            }
+        }
+    }
+
+    state.currentIndex = resolvedIndex;
+    state.positionMs = posMs;
+    return state;
+}
+
+bool SettingsStore::savePlaybackState(const QString& serverUrl, const QString& username, const SavedPlaybackState& state, bool syncToDisk) const {
+    if (!state.isValid()) {
+        return false;
+    }
+    const QString path = playbackStatePathFor(serverUrl, username);
+    if (path.isEmpty()) {
+        return false;
+    }
+
+    const int total = state.queue.size();
+    int start = 0;
+    int count = total;
+    if (total > kMaxSavedQueueTracks) {
+        start = std::clamp(state.currentIndex - kMaxSavedQueueTracks / 2, 0, total - kMaxSavedQueueTracks);
+        count = kMaxSavedQueueTracks;
+    }
+
+    QJsonArray queueArr;
+    int savedCurrentIndex = -1;
+    QString savedCurrentTrackId;
+    for (int i = 0; i < count; ++i) {
+        const int srcIdx = start + i;
+        const TrackItem& track = state.queue.at(srcIdx);
+        if (track.id.isEmpty()) {
+            continue;
+        }
+        if (srcIdx == state.currentIndex) {
+            savedCurrentIndex = queueArr.size();
+            savedCurrentTrackId = track.id;
+        }
+        queueArr.append(serializeTrackItem(track));
+    }
+    if (queueArr.isEmpty() || savedCurrentIndex < 0) {
+        return false;
+    }
+
+    const QJsonObject root{
+        {QStringLiteral("version"), kPlaybackStateVersion},
+        {QStringLiteral("currentIndex"), savedCurrentIndex},
+        {QStringLiteral("currentTrackId"), savedCurrentTrackId},
+        {QStringLiteral("positionMs"), std::clamp<qint64>(state.positionMs, 0, kMaxSavedPositionMs)},
+        {QStringLiteral("queue"), queueArr},
+    };
+
+    const QByteArray serialized = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    if (serialized.isEmpty() || serialized.size() > kMaxPlaybackStateBytes) {
+        return false;
+    }
+    return writePrivateFileAtomic(path, serialized, syncToDisk);
+}
+
+void SettingsStore::clearPlaybackState(const QString& serverUrl, const QString& username) const {
+    const QString path = playbackStatePathFor(serverUrl, username);
+    if (!path.isEmpty()) {
+        QFile::remove(path);
+    }
 }

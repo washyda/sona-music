@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 
@@ -179,8 +180,36 @@ signals:
     void detailChanged();
     void searchChanged();
     void songStarredUpdated(const QString& songId, bool starred);
+    void starredSongsSynced(const QSet<QString>& starredIds);
 
 private:
+    template <typename Model, typename Signal, typename FetchFn>
+    void loadCollectionOnce(bool& loaded, bool& loading, QString& error, Model& model, Signal stateSignal, FetchFn&& fetch) {
+        if (!m_connected || !m_client || loaded || loading) {
+            return;
+        }
+        loading = true;
+        error.clear();
+        emit (this->*stateSignal)();
+        const quint64 gen = m_sessionGeneration;
+        QPointer<LibraryController> self(this);
+        fetch([self, gen, &loaded, &loading, &error, &model, stateSignal](auto items, const QString& err) {
+            if (!self || gen != self->m_sessionGeneration) {
+                return;
+            }
+            loading = false;
+            if (err.isEmpty()) {
+                loaded = true;
+                error.clear();
+                model.setItems(std::move(items));
+            } else {
+                error = err;
+            }
+            emit (self.data()->*stateSignal)();
+        });
+    }
+
+    quint64 beginDetailLoad(const QString& kind, const QString& id, const QString& loadingTitle);
     void clearSessionState(bool clearClientCredentials);
     void refreshStarred();
     void loadInitialCatalog();

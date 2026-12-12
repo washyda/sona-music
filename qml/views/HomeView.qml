@@ -25,6 +25,64 @@ Flickable {
         width: 6
     }
 
+    component AlbumShelfSection: Column {
+        id: shelfSec
+        property string heading: ""
+        property var albumModel: null
+
+        width: parent ? parent.width : 0
+        spacing: 14
+        visible: !!albumModel && albumModel.count > 0
+
+        Text {
+            text: shelfSec.heading
+            color: Theme.textPrimary
+            font.pixelSize: 20
+            font.weight: Font.Bold
+        }
+
+        ListView {
+            width: parent.width
+            height: 252
+            orientation: ListView.Horizontal
+            spacing: 18
+            leftMargin: 8
+            rightMargin: 8
+            cacheBuffer: 400
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: shelfSec.albumModel
+
+            delegate: Item {
+                id: albItem
+                required property string albumId
+                required property string name
+                required property string artist
+                required property string coverArtId
+                required property int year
+                required property bool starred
+
+                width: 174
+                height: 248
+
+                AlbumCard {
+                    y: 10
+                    cardWidth: 174
+                    albumId: albItem.albumId
+                    title: albItem.name
+                    subtitle: albItem.artist
+                    coverArtId: albItem.coverArtId
+                    year: albItem.year
+                    starred: albItem.starred
+
+                    onClicked: root.openAlbumRequested(albItem.albumId)
+                    onPlayClicked: playerController.playAlbum(albItem.albumId)
+                    onStarClicked: libraryController.toggleStarAlbum(albItem.albumId)
+                }
+            }
+        }
+    }
+
     Column {
         id: mainCol
         anchors.left: parent.left
@@ -150,7 +208,7 @@ Flickable {
                             if (fmBgCover.modelEpoch >= 0 && libraryController.randomSongs.count > 0) {
                                 const t = libraryController.randomSongs.get(0)
                                 if (t && t.coverArtId)
-                                    return "image://cover/" + encodeURIComponent(t.coverArtId) + "?size=320"
+                                    return Theme.coverUrl(t.coverArtId, 320)
                             }
                             return ""
                         }
@@ -394,169 +452,20 @@ Flickable {
             }
         }
 
-        // Section 1: Frequent Albums
-        Column {
-            width: parent.width
-            spacing: 14
-            visible: libraryController.frequentAlbums.count > 0
-
-            Text {
-                text: "高频重温专辑"
-                color: Theme.textPrimary
-                font.pixelSize: 20
-                font.weight: Font.Bold
-            }
-
-            ListView {
-                width: parent.width
-                height: 252
-                orientation: ListView.Horizontal
-                spacing: 18
-                leftMargin: 8
-                rightMargin: 8
-                cacheBuffer: 400
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                model: libraryController.frequentAlbums
-
-                delegate: Item {
-                    id: freqItem
-                    required property string albumId
-                    required property string name
-                    required property string artist
-                    required property string coverArtId
-                    required property int year
-                    required property bool starred
-
-                    width: 174
-                    height: 248
-
-                    AlbumCard {
-                        y: 10
-                        cardWidth: 174
-                        albumId: freqItem.albumId
-                        title: freqItem.name
-                        subtitle: freqItem.artist
-                        coverArtId: freqItem.coverArtId
-                        year: freqItem.year
-                        starred: freqItem.starred
-
-                        onClicked: root.openAlbumRequested(freqItem.albumId)
-                        onPlayClicked: playerController.playAlbum(freqItem.albumId)
-                        onStarClicked: libraryController.toggleStarAlbum(freqItem.albumId)
-                    }
-                }
-            }
+        // Sections 1–3: Frequent / Newest / Random Album Shelves
+        AlbumShelfSection {
+            heading: "高频重温专辑"
+            albumModel: libraryController.frequentAlbums
         }
 
-        // Section 2: Newest Albums
-        Column {
-            width: parent.width
-            spacing: 14
-            visible: libraryController.newestAlbums.count > 0
-
-            Text {
-                text: "最新入库"
-                color: Theme.textPrimary
-                font.pixelSize: 20
-                font.weight: Font.Bold
-            }
-
-            ListView {
-                width: parent.width
-                height: 252
-                orientation: ListView.Horizontal
-                spacing: 18
-                leftMargin: 8
-                rightMargin: 8
-                cacheBuffer: 400
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                model: libraryController.newestAlbums
-
-                delegate: Item {
-                    id: newItem
-                    required property string albumId
-                    required property string name
-                    required property string artist
-                    required property string coverArtId
-                    required property int year
-                    required property bool starred
-
-                    width: 174
-                    height: 248
-
-                    AlbumCard {
-                        y: 10
-                        cardWidth: 174
-                        albumId: newItem.albumId
-                        title: newItem.name
-                        subtitle: newItem.artist
-                        coverArtId: newItem.coverArtId
-                        year: newItem.year
-                        starred: newItem.starred
-
-                        onClicked: root.openAlbumRequested(newItem.albumId)
-                        onPlayClicked: playerController.playAlbum(newItem.albumId)
-                        onStarClicked: libraryController.toggleStarAlbum(newItem.albumId)
-                    }
-                }
-            }
+        AlbumShelfSection {
+            heading: "最新入库"
+            albumModel: libraryController.newestAlbums
         }
 
-        // Section 3: Random Discovery Albums
-        Column {
-            width: parent.width
-            spacing: 14
-            visible: libraryController.randomAlbums.count > 0
-
-            Text {
-                text: "随机宝藏专辑"
-                color: Theme.textPrimary
-                font.pixelSize: 20
-                font.weight: Font.Bold
-            }
-
-            ListView {
-                width: parent.width
-                height: 252
-                orientation: ListView.Horizontal
-                spacing: 18
-                leftMargin: 8
-                rightMargin: 8
-                cacheBuffer: 400
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                model: libraryController.randomAlbums
-
-                delegate: Item {
-                    id: randAlbItem
-                    required property string albumId
-                    required property string name
-                    required property string artist
-                    required property string coverArtId
-                    required property int year
-                    required property bool starred
-
-                    width: 174
-                    height: 248
-
-                    AlbumCard {
-                        y: 10
-                        cardWidth: 174
-                        albumId: randAlbItem.albumId
-                        title: randAlbItem.name
-                        subtitle: randAlbItem.artist
-                        coverArtId: randAlbItem.coverArtId
-                        year: randAlbItem.year
-                        starred: randAlbItem.starred
-
-                        onClicked: root.openAlbumRequested(randAlbItem.albumId)
-                        onPlayClicked: playerController.playAlbum(randAlbItem.albumId)
-                        onStarClicked: libraryController.toggleStarAlbum(randAlbItem.albumId)
-                    }
-                }
-            }
+        AlbumShelfSection {
+            heading: "随机宝藏专辑"
+            albumModel: libraryController.randomAlbums
         }
 
         // Section 4: Random Songs Quick Picks
@@ -601,52 +510,24 @@ Flickable {
             }
 
             Column {
+                id: randomSongsColumn
                 width: parent.width
                 spacing: 4
 
                 Repeater {
                     model: libraryController.randomSongs
 
-                    delegate: Item {
-                        id: randSongItem
-                        required property int index
-                        required property string trackId
-                        required property string title
-                        required property string artist
-                        required property string artistId
-                        required property string album
-                        required property string albumId
-                        required property string coverArtId
-                        required property string durationText
-                        required property string audioBadge
-                        required property bool starred
+                    delegate: TrackRow {
+                        id: randomRow
+                        width: randomSongsColumn.width
+                        height: randomRow.index < 12 ? 56 : 0
+                        visible: randomRow.index < 12
+                        showCover: randomRow.index < 12
 
-                        width: parent.width
-                        height: randSongItem.index < 12 ? 56 : 0
-                        visible: randSongItem.index < 12
-
-                        Loader {
-                            anchors.fill: parent
-                            active: randSongItem.index < 12
-                            sourceComponent: TrackRow {
-                                rowIndex: randSongItem.index
-                                trackId: randSongItem.trackId
-                                title: randSongItem.title
-                                artist: randSongItem.artist
-                                artistId: randSongItem.artistId
-                                album: randSongItem.album
-                                albumId: randSongItem.albumId
-                                coverArtId: randSongItem.coverArtId
-                                durationText: randSongItem.durationText
-                                audioBadge: randSongItem.audioBadge
-                                starred: randSongItem.starred
-
-                                onPlayRequested: playerController.playFromModel(libraryController.randomSongs, randSongItem.index)
-                                onStarRequested: libraryController.toggleStarSong(randSongItem.trackId)
-                                onAlbumClicked: if (randSongItem.albumId) root.openAlbumRequested(randSongItem.albumId)
-                                onArtistClicked: if (randSongItem.artistId) root.openArtistRequested(randSongItem.artistId)
-                            }
-                        }
+                        onPlayRequested: playerController.playFromModel(libraryController.randomSongs, randomRow.index)
+                        onStarRequested: libraryController.toggleStarSong(randomRow.trackId)
+                        onAlbumClicked: if (randomRow.albumId) root.openAlbumRequested(randomRow.albumId)
+                        onArtistClicked: if (randomRow.artistId) root.openArtistRequested(randomRow.artistId)
                     }
                 }
             }

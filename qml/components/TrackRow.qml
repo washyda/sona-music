@@ -4,18 +4,19 @@ import YesPlayMusic
 Rectangle {
     id: root
 
-    property int rowIndex: 0
-    property string trackId: ""
-    property string title: ""
-    property string artist: ""
-    property string artistId: ""
-    property string album: ""
-    property string albumId: ""
-    property string coverArtId: ""
-    property string durationText: "0:00"
-    property string audioBadge: ""
-    property int trackNumber: 0
-    property bool starred: false
+    required property int index
+    required property string trackId
+    required property string title
+    required property string artist
+    required property string artistId
+    required property string album
+    required property string albumId
+    required property string coverArtId
+    required property string durationText
+    required property string audioBadge
+    required property int trackNumber
+    required property bool starred
+    property bool useTrackNumber: false
     property bool showCover: true
     property bool showAlbum: true
     property bool isCurrentTrack: (typeof playerController !== "undefined" && playerController)
@@ -44,159 +45,18 @@ Rectangle {
     }
 
     // In-place bounce light-up highlight matching SegmentedTabs and Sidebar
-    Rectangle {
+    BounceHighlight {
         id: activeBg
-        anchors.fill: parent
+        active: root.isCurrentTrack
         radius: root.radius
-        color: Theme.accentBg
         border.width: 1
         border.color: Theme.accentBorder
-        antialiasing: true
-        opacity: 0.0
-        scale: 0.965
-        visible: opacity > 0.005
-        state: root.isCurrentTrack ? "active" : "inactive"
-
-        Rectangle {
-            id: trackFlash
-            anchors.fill: parent
-            radius: parent.radius
-            color: Theme.accent
-            opacity: 0.0
-            visible: opacity > 0.005
-            antialiasing: true
-        }
-
-        Rectangle {
-            id: trackBar
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            width: 3
-            height: 8
-            radius: 2
-            color: Theme.accent
-        }
-
-        ParallelAnimation {
-            id: clickPulse
-            NumberAnimation {
-                target: activeBg
-                property: "scale"
-                from: 0.98
-                to: 1.0
-                duration: 280
-                easing.type: Easing.OutBack
-                easing.overshoot: 1.65
-            }
-            SequentialAnimation {
-                NumberAnimation {
-                    target: trackFlash
-                    property: "opacity"
-                    to: 0.18
-                    duration: 80
-                    easing.type: Easing.OutQuad
-                }
-                NumberAnimation {
-                    target: trackFlash
-                    property: "opacity"
-                    to: 0.0
-                    duration: 230
-                    easing.type: Easing.OutCubic
-                }
-            }
-        }
-
-        states: [
-            State {
-                name: "active"
-                PropertyChanges { target: activeBg; opacity: 1.0; scale: 1.0 }
-                PropertyChanges { target: trackBar; height: 24 }
-            },
-            State {
-                name: "inactive"
-                PropertyChanges { target: activeBg; opacity: 0.0; scale: 0.965 }
-                PropertyChanges { target: trackBar; height: 8 }
-            }
-        ]
-
-        transitions: [
-            Transition {
-                from: "inactive"
-                to: "active"
-                ParallelAnimation {
-                    NumberAnimation {
-                        target: activeBg
-                        property: "opacity"
-                        duration: 170
-                        easing.type: Easing.OutCubic
-                    }
-                    NumberAnimation {
-                        target: activeBg
-                        property: "scale"
-                        from: 0.965
-                        to: 1.0
-                        duration: 330
-                        easing.type: Easing.OutBack
-                        easing.overshoot: 1.7
-                    }
-                    NumberAnimation {
-                        target: trackBar
-                        property: "height"
-                        from: 8
-                        to: 24
-                        duration: 320
-                        easing.type: Easing.OutBack
-                        easing.overshoot: 1.8
-                    }
-                    SequentialAnimation {
-                        NumberAnimation {
-                            target: trackFlash
-                            property: "opacity"
-                            to: 0.20
-                            duration: 85
-                            easing.type: Easing.OutQuad
-                        }
-                        NumberAnimation {
-                            target: trackFlash
-                            property: "opacity"
-                            to: 0.0
-                            duration: 245
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-                }
-            },
-            Transition {
-                from: "active"
-                to: "inactive"
-                ParallelAnimation {
-                    NumberAnimation {
-                        target: activeBg
-                        property: "opacity"
-                        duration: 155
-                        easing.type: Easing.OutQuad
-                    }
-                    NumberAnimation {
-                        target: activeBg
-                        property: "scale"
-                        duration: 170
-                        easing.type: Easing.OutCubic
-                    }
-                    NumberAnimation {
-                        target: trackBar
-                        property: "height"
-                        duration: 150
-                        easing.type: Easing.OutQuad
-                    }
-                    NumberAnimation {
-                        target: trackFlash
-                        property: "opacity"
-                        to: 0.0
-                        duration: 80
-                    }
-                }
-            }
-        ]
+        barHeight: 24
+        inactiveBarHeight: 8
+        inactiveScale: 0.965
+        pulseFromScale: 0.98
+        flashOpacity: 0.19
+        scaleOvershoot: 1.7
     }
 
     MouseArea {
@@ -206,7 +66,7 @@ Rectangle {
         cursorShape: Qt.PointingHandCursor
         onClicked: {
             if (root.isCurrentTrack && typeof playerController !== "undefined") {
-                clickPulse.restart()
+                activeBg.pulse()
                 playerController.togglePlayPause()
             } else {
                 root.playRequested()
@@ -227,7 +87,7 @@ Rectangle {
             Text {
                 anchors.centerIn: parent
                 visible: !root.anyHover && !root.isCurrentTrack
-                text: root.trackNumber > 0 ? root.trackNumber.toString() : (root.rowIndex + 1).toString()
+                text: (root.useTrackNumber && root.trackNumber > 0) ? root.trackNumber.toString() : (root.index + 1).toString()
                 color: Theme.textMuted
                 font.pixelSize: 12
                 font.weight: Font.Medium
@@ -248,9 +108,7 @@ Rectangle {
             width: 40
             height: 40
             radius: 8
-            source: (root.showCover && root.coverArtId.length > 0)
-                ? ("image://cover/" + encodeURIComponent(root.coverArtId) + "?size=128")
-                : ""
+            source: root.showCover ? Theme.coverUrl(root.coverArtId, 128) : ""
             sourceSizeWidth: 128
             fallbackIcon: "music"
             fallbackIconSize: 16

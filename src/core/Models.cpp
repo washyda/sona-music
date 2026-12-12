@@ -5,19 +5,14 @@
 
 namespace MediaFormat {
 
-namespace {
-
-uint32_t fnv1aHash(const QString& text) {
+uint32_t fnv1a32(const QByteArray& bytes) {
     uint32_t hash = 2166136261u;
-    const QByteArray bytes = text.toUtf8();
     for (unsigned char c : bytes) {
         hash ^= c;
         hash *= 16777619u;
     }
     return hash;
 }
-
-}  // namespace
 
 QString formatDuration(int seconds) {
     if (seconds <= 0) {
@@ -90,7 +85,7 @@ QColor albumSpineColor(const QString& key) {
         0xFF7A6332,  // ochre
         0xFF3E4454,  // charcoal ink
     };
-    const uint32_t h = fnv1aHash(key);
+    const uint32_t h = fnv1a32(key.toUtf8());
     return QColor::fromRgb(kSpinePalette[h % kSpinePalette.size()]);
 }
 
@@ -105,7 +100,7 @@ QColor genreAccentColor(const QString& name) {
         0xFF6366F1,  // indigo
         0xFF14B8A6,  // teal
     };
-    const uint32_t h = fnv1aHash(name);
+    const uint32_t h = fnv1a32(name.toUtf8());
     return QColor::fromRgb(kGenrePalette[h % kGenrePalette.size()]);
 }
 
@@ -116,11 +111,7 @@ QColor genreAccentColor(const QString& name) {
 // ---------------------------------------------------------------------------
 
 TrackListModel::TrackListModel(QObject* parent)
-    : QAbstractListModel(parent) {}
-
-int TrackListModel::rowCount(const QModelIndex& parent) const {
-    return parent.isValid() ? 0 : m_items.size();
-}
+    : ListModelBase(parent) {}
 
 QVariant TrackListModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) {
@@ -172,10 +163,7 @@ QHash<int, QByteArray> TrackListModel::roleNames() const {
     return kRoles;
 }
 
-void TrackListModel::setItems(QVector<TrackItem> items) {
-    if (m_items.isEmpty() && items.isEmpty()) {
-        return;
-    }
+void TrackListModel::prepareItems(QVector<TrackItem>& items) {
     for (TrackItem& item : items) {
         if (item.durationText.isEmpty()) {
             item.durationText = MediaFormat::formatDuration(item.durationSec);
@@ -184,52 +172,14 @@ void TrackListModel::setItems(QVector<TrackItem> items) {
             item.audioBadge = MediaFormat::formatAudioBadge(item.suffix, item.bitRate);
         }
     }
-    const int prevCount = m_items.size();
-    beginResetModel();
-    m_items = std::move(items);
-    endResetModel();
-    if (m_items.size() != prevCount) {
-        emit countChanged();
-    }
 }
 
-void TrackListModel::appendItems(QVector<TrackItem> items) {
-    if (items.isEmpty()) {
-        return;
-    }
-    for (TrackItem& item : items) {
-        if (item.durationText.isEmpty()) {
-            item.durationText = MediaFormat::formatDuration(item.durationSec);
-        }
-        if (item.audioBadge.isEmpty() && (!item.suffix.isEmpty() || item.bitRate > 0)) {
-            item.audioBadge = MediaFormat::formatAudioBadge(item.suffix, item.bitRate);
-        }
-    }
-    const int start = m_items.size();
-    beginInsertRows(QModelIndex(), start, start + items.size() - 1);
-    m_items.reserve(start + items.size());
-    for (TrackItem& item : items) {
-        m_items.append(std::move(item));
-    }
-    endInsertRows();
-    emit countChanged();
-}
-
-void TrackListModel::clear() {
-    if (m_items.isEmpty()) {
-        return;
-    }
-    beginResetModel();
-    m_items.clear();
-    endResetModel();
-    emit countChanged();
-}
-
-bool TrackListModel::setStarred(const QString& songId, bool starred) {
+bool TrackListModel::syncStarredSet(const QSet<QString>& starredIds) {
     bool changed = false;
     for (int i = 0; i < m_items.size(); ++i) {
-        if (m_items[i].id == songId && m_items[i].starred != starred) {
-            m_items[i].starred = starred;
+        const bool nextStarred = starredIds.contains(m_items[i].id);
+        if (m_items[i].starred != nextStarred) {
+            m_items[i].starred = nextStarred;
             const QModelIndex idx = index(i, 0);
             emit dataChanged(idx, idx, {StarredRole});
             changed = true;
@@ -263,11 +213,7 @@ QVariantMap TrackListModel::get(int row) const {
 // ---------------------------------------------------------------------------
 
 AlbumListModel::AlbumListModel(QObject* parent)
-    : QAbstractListModel(parent) {}
-
-int AlbumListModel::rowCount(const QModelIndex& parent) const {
-    return parent.isValid() ? 0 : m_items.size();
-}
+    : ListModelBase(parent) {}
 
 QVariant AlbumListModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) {
@@ -311,56 +257,6 @@ QHash<int, QByteArray> AlbumListModel::roleNames() const {
         {SpineHeightRole, "spineHeight"},
     };
     return kRoles;
-}
-
-void AlbumListModel::setItems(QVector<AlbumItem> items) {
-    if (m_items.isEmpty() && items.isEmpty()) {
-        return;
-    }
-    const int prevCount = m_items.size();
-    beginResetModel();
-    m_items = std::move(items);
-    endResetModel();
-    if (m_items.size() != prevCount) {
-        emit countChanged();
-    }
-}
-
-void AlbumListModel::appendItems(QVector<AlbumItem> items) {
-    if (items.isEmpty()) {
-        return;
-    }
-    const int start = m_items.size();
-    beginInsertRows(QModelIndex(), start, start + items.size() - 1);
-    m_items.reserve(start + items.size());
-    for (AlbumItem& item : items) {
-        m_items.append(std::move(item));
-    }
-    endInsertRows();
-    emit countChanged();
-}
-
-void AlbumListModel::clear() {
-    if (m_items.isEmpty()) {
-        return;
-    }
-    beginResetModel();
-    m_items.clear();
-    endResetModel();
-    emit countChanged();
-}
-
-bool AlbumListModel::setStarred(const QString& albumId, bool starred) {
-    bool changed = false;
-    for (int i = 0; i < m_items.size(); ++i) {
-        if (m_items[i].id == albumId && m_items[i].starred != starred) {
-            m_items[i].starred = starred;
-            const QModelIndex idx = index(i, 0);
-            emit dataChanged(idx, idx, {StarredRole});
-            changed = true;
-        }
-    }
-    return changed;
 }
 
 QVariantMap AlbumListModel::get(int row) const {
@@ -422,11 +318,7 @@ QString AlbumListModel::captionAt(int row) const {
 // ---------------------------------------------------------------------------
 
 ArtistListModel::ArtistListModel(QObject* parent)
-    : QAbstractListModel(parent) {}
-
-int ArtistListModel::rowCount(const QModelIndex& parent) const {
-    return parent.isValid() ? 0 : m_items.size();
-}
+    : ListModelBase(parent) {}
 
 QVariant ArtistListModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) {
@@ -467,52 +359,12 @@ QHash<int, QByteArray> ArtistListModel::roleNames() const {
     return kRoles;
 }
 
-void ArtistListModel::setItems(QVector<ArtistItem> items) {
-    if (m_items.isEmpty() && items.isEmpty()) {
-        return;
-    }
-    const int prevCount = m_items.size();
-    beginResetModel();
-    m_items = std::move(items);
-    endResetModel();
-    if (m_items.size() != prevCount) {
-        emit countChanged();
-    }
-}
-
-void ArtistListModel::clear() {
-    if (m_items.isEmpty()) {
-        return;
-    }
-    beginResetModel();
-    m_items.clear();
-    endResetModel();
-    emit countChanged();
-}
-
-bool ArtistListModel::setStarred(const QString& artistId, bool starred) {
-    bool changed = false;
-    for (int i = 0; i < m_items.size(); ++i) {
-        if (m_items[i].id == artistId && m_items[i].starred != starred) {
-            m_items[i].starred = starred;
-            const QModelIndex idx = index(i, 0);
-            emit dataChanged(idx, idx, {StarredRole});
-            changed = true;
-        }
-    }
-    return changed;
-}
-
 // ---------------------------------------------------------------------------
 // PlaylistListModel
 // ---------------------------------------------------------------------------
 
 PlaylistListModel::PlaylistListModel(QObject* parent)
-    : QAbstractListModel(parent) {}
-
-int PlaylistListModel::rowCount(const QModelIndex& parent) const {
-    return parent.isValid() ? 0 : m_items.size();
-}
+    : ListModelBase(parent) {}
 
 QVariant PlaylistListModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) {
@@ -542,29 +394,6 @@ QHash<int, QByteArray> PlaylistListModel::roleNames() const {
     return kRoles;
 }
 
-void PlaylistListModel::setItems(QVector<PlaylistItem> items) {
-    if (m_items.isEmpty() && items.isEmpty()) {
-        return;
-    }
-    const int prevCount = m_items.size();
-    beginResetModel();
-    m_items = std::move(items);
-    endResetModel();
-    if (m_items.size() != prevCount) {
-        emit countChanged();
-    }
-}
-
-void PlaylistListModel::clear() {
-    if (m_items.isEmpty()) {
-        return;
-    }
-    beginResetModel();
-    m_items.clear();
-    endResetModel();
-    emit countChanged();
-}
-
 QVariantMap PlaylistListModel::get(int row) const {
     QVariantMap map;
     if (row < 0 || row >= m_items.size()) {
@@ -585,11 +414,7 @@ QVariantMap PlaylistListModel::get(int row) const {
 // ---------------------------------------------------------------------------
 
 GenreListModel::GenreListModel(QObject* parent)
-    : QAbstractListModel(parent) {}
-
-int GenreListModel::rowCount(const QModelIndex& parent) const {
-    return parent.isValid() ? 0 : m_items.size();
-}
+    : ListModelBase(parent) {}
 
 QVariant GenreListModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) {
@@ -615,39 +440,12 @@ QHash<int, QByteArray> GenreListModel::roleNames() const {
     return kRoles;
 }
 
-void GenreListModel::setItems(QVector<GenreItem> items) {
-    if (m_items.isEmpty() && items.isEmpty()) {
-        return;
-    }
-    const int prevCount = m_items.size();
-    beginResetModel();
-    m_items = std::move(items);
-    endResetModel();
-    if (m_items.size() != prevCount) {
-        emit countChanged();
-    }
-}
-
-void GenreListModel::clear() {
-    if (m_items.isEmpty()) {
-        return;
-    }
-    beginResetModel();
-    m_items.clear();
-    endResetModel();
-    emit countChanged();
-}
-
 // ---------------------------------------------------------------------------
 // LyricsListModel
 // ---------------------------------------------------------------------------
 
 LyricsListModel::LyricsListModel(QObject* parent)
-    : QAbstractListModel(parent) {}
-
-int LyricsListModel::rowCount(const QModelIndex& parent) const {
-    return parent.isValid() ? 0 : m_items.size();
-}
+    : ListModelBase(parent) {}
 
 QVariant LyricsListModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) {
@@ -673,29 +471,6 @@ QHash<int, QByteArray> LyricsListModel::roleNames() const {
         {HasWordTimingRole, "hasWordTiming"},
     };
     return kRoles;
-}
-
-void LyricsListModel::setItems(QVector<LyricLineItem> items) {
-    if (m_items.isEmpty() && items.isEmpty()) {
-        return;
-    }
-    const int prevCount = m_items.size();
-    beginResetModel();
-    m_items = std::move(items);
-    endResetModel();
-    if (m_items.size() != prevCount) {
-        emit countChanged();
-    }
-}
-
-void LyricsListModel::clear() {
-    if (m_items.isEmpty()) {
-        return;
-    }
-    beginResetModel();
-    m_items.clear();
-    endResetModel();
-    emit countChanged();
 }
 
 QVariantList LyricsListModel::wordsAt(int row) const {
