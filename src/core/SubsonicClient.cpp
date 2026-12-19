@@ -19,7 +19,7 @@
 #include <utility>
 
 #ifndef SONA_APP_VERSION
-#define SONA_APP_VERSION "0.2.11"
+#define SONA_APP_VERSION "0.2.12"
 #endif
 
 namespace {

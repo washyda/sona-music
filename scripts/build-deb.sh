@@ -12,7 +12,7 @@ if [[ -z "$deb_version" ]]; then
 fi
 
 if [[ ! "$deb_version" =~ ^[0-9]+([.][0-9]+)*$ ]]; then
-    echo "DEB version must contain only numeric components, for example: 0.2.11" >&2
+    echo "DEB version must contain only numeric components, for example: 0.2.12" >&2
     exit 2
 fi
 
@@ -74,6 +74,7 @@ extra_depends=(
     "qml6-module-qtqml-workerscript"
     "qml6-module-qtquick"
     "qml6-module-qtquick-controls"
+    "qml6-module-qtquick-shapes"
     "qml6-module-qtquick-templates"
     "qml6-module-qtquick-window"
 )

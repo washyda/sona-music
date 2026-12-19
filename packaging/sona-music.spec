@@ -1,4 +1,4 @@
-%{!?package_version:%global package_version 0.2.11}
+%{!?package_version:%global package_version 0.2.12}
 %global debug_package %{nil}
 
 Name:           sona-music
@@ -44,6 +44,12 @@ install -Dm0644 %{SOURCE3} %{buildroot}%{_licensedir}/%{name}/LICENSE
 %{_datadir}/icons/hicolor/scalable/apps/sona-music.svg
 
 %changelog
+* Sat Dec 19 2026 Sona Music contributors - 0.2.12-1
+- Restore playback queues and positions per account and improve audio device switching
+- Update Now Playing, animated cover colors, synchronized lyrics and window controls
+- Add cache management and reduce memory use during startup, browsing and playback
+- Fix asynchronous request cleanup and window teardown
+
 * Thu Dec 10 2026 Sona Music contributors - 0.2.11-1
 - Expose starredLoading/starredError state in LibraryController and add loading, empty, and retry fallbacks across RecordShelfView favorites and library tabs; update 3D shelf modelEpoch on rowsInserted
 - Polish transcode resume state in PlayerController, reset album reload flag properly, and add empty/loading/error states and genre filter pill to CoverflowView

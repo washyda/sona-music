@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional package version override (for example: 0.2.11)'
+        description: 'Optional package version override (for example: 0.2.12)'
         required: false
         type: string
 
@@ -60,6 +60,7 @@ jobs:
             qml6-module-qtqml-workerscript \
             qml6-module-qtquick \
             qml6-module-qtquick-controls \
+            qml6-module-qtquick-shapes \
             qml6-module-qtquick-templates \
             qml6-module-qtquick-window \
             libqt6multimedia6 \
