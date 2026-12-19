@@ -135,10 +135,8 @@ public:
         Derived::prepareItems(items);
         const int start = m_items.size();
         beginInsertRows(QModelIndex(), start, start + items.size() - 1);
-        m_items.reserve(start + items.size());
-        for (Item& item : items) {
-            m_items.append(std::move(item));
-        }
+        // Let Qt grow geometrically instead of reallocating for each page.
+        m_items.append(std::move(items));
         endInsertRows();
         emit static_cast<Derived*>(this)->countChanged();
     }
@@ -148,7 +146,8 @@ public:
             return;
         }
         beginResetModel();
-        m_items.clear();
+        // QList::clear retains capacity, even allocating a new buffer when shared.
+        m_items = QVector<Item>();
         endResetModel();
         emit static_cast<Derived*>(this)->countChanged();
     }
@@ -159,7 +158,7 @@ protected:
     bool setStarredById(const QString& itemId, bool starred, int starredRole) {
         bool changed = false;
         for (int i = 0; i < m_items.size(); ++i) {
-            if (m_items[i].id == itemId && m_items[i].starred != starred) {
+            if (m_items.at(i).id == itemId && m_items.at(i).starred != starred) {
                 m_items[i].starred = starred;
                 const QModelIndex idx = index(i, 0);
                 emit dataChanged(idx, idx, {starredRole});

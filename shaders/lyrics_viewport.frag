@@ -24,17 +24,13 @@ void main() {
     if (radius < 0.08) {
         col = texture(source, uv);
     } else {
-        vec2 inner = texelSize * (radius * 0.55);
-        vec2 outer = texelSize * (radius * 0.85);
-        col  = texture(source, uv) * 0.24;
-        col += texture(source, clamp(uv + vec2( inner.x,  0.0),     0.0, 1.0)) * 0.11;
-        col += texture(source, clamp(uv + vec2(-inner.x,  0.0),     0.0, 1.0)) * 0.11;
-        col += texture(source, clamp(uv + vec2( 0.0,      inner.y), 0.0, 1.0)) * 0.11;
-        col += texture(source, clamp(uv + vec2( 0.0,     -inner.y), 0.0, 1.0)) * 0.11;
-        col += texture(source, clamp(uv + vec2( outer.x,  outer.y), 0.0, 1.0)) * 0.08;
-        col += texture(source, clamp(uv + vec2(-outer.x,  outer.y), 0.0, 1.0)) * 0.08;
-        col += texture(source, clamp(uv + vec2( outer.x, -outer.y), 0.0, 1.0)) * 0.08;
-        col += texture(source, clamp(uv + vec2(-outer.x, -outer.y), 0.0, 1.0)) * 0.08;
+        // Four bilinear diagonal samples plus the center approximate the soft halo.
+        vec2 d = texelSize * (radius * 0.67);
+        col  = texture(source, uv) * 0.28;
+        col += texture(source, uv + d) * 0.18;
+        col += texture(source, uv - d) * 0.18;
+        col += texture(source, uv + vec2(d.x, -d.y)) * 0.18;
+        col += texture(source, uv + vec2(-d.x, d.y)) * 0.18;
     }
 
     float edgeAlpha = smoothstep(0.0, 0.13, uv.y) * (1.0 - smoothstep(0.78, 1.0, uv.y));

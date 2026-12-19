@@ -128,9 +128,12 @@ signals:
     void audioChanged();
 
 private:
+    friend class SonaCoreTests;
+
     void applyAudioOutputVolume();
     void scheduleAudioOutputSync();
     void syncDefaultAudioOutput(bool allowResume = true);
+    void applyAudioOutputDevice(const QAudioDevice& nextDefault, bool allowResume = true);
     void applyFetchedQueue(quint64 gen, QVector<TrackItem> tracks, const QString& err);
     void stopPlayerQuietly(bool clearSource = true);
     void clearStreamLifecycle(bool resetOffsetAndDeferred = false);
@@ -141,6 +144,10 @@ private:
     void playTrackAtIndex(int index);
     void startStreamForCurrent();
     void handleMediaStatusChanged(QMediaPlayer::MediaStatus status);
+    void handlePlayerPositionChanged(qint64 pos, bool forceEmit = false);
+    void handlePlayerError(QMediaPlayer::Error error, const QString& err);
+    void syncPositionFromPlayer(bool forceEmit = false);
+    void updatePositionSyncTimer();
     bool stabilizeSeekPosition(qint64* effectivePos);
     void handleSeekSettleTimeout();
     void applyStreamFormatChange();
@@ -167,7 +174,9 @@ private:
     QMediaPlayer m_player;
     QByteArray m_activeAudioDeviceId;
     QAudioFormat m_activeAudioFormat;
+    bool m_audioFormatStale = false;
     QTimer m_audioRouteTimer;
+    QTimer m_positionSyncTimer;
 
     TrackListModel m_queue;
     TrackListModel m_similarSongs;
@@ -180,6 +189,7 @@ private:
     bool m_muted = false;
     double m_fallbackVolume = 0.85;
     QString m_errorText;
+    QString m_pendingErrorText;
     quint64 m_playGeneration = 0;
     quint64 m_queueFetchGeneration = 0;
     bool m_hasActiveStream = false;

@@ -3,6 +3,7 @@
 #include "core/IconImageProvider.h"
 #include "core/LibraryController.h"
 #include "core/LyricsController.h"
+#include "core/MediaRuntime.h"
 #include "core/Models.h"
 #include "core/PlayerController.h"
 #include "core/SettingsStore.h"
@@ -114,6 +115,7 @@ int main(int argc, char* argv[]) {
     }
 #endif
 
+    configureAudioOnlyMediaRuntime();
     QApplication app(argc, argv);
     QFont defaultFont = app.font();
     defaultFont.setStyleStrategy(static_cast<QFont::StyleStrategy>(
@@ -227,6 +229,9 @@ int main(int argc, char* argv[]) {
 #endif
 
     QQmlApplicationEngine engine;
+    QObject::connect(&coverCache, &CoverCacheController::cacheGenerationChanged, &coverColors, [&coverColors]() {
+        coverColors.refreshCurrentCover();
+    });
     QObject::connect(&coverCache, &CoverCacheController::trimMemoryRequested, &engine, [&engine, &app]() {
         for (QObject* obj : engine.rootObjects()) {
             if (auto* win = qobject_cast<QQuickWindow*>(obj)) {

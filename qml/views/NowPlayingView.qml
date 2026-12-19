@@ -6,11 +6,11 @@ import YesPlayMusic
 Item {
     id: root
 
-    // 0 = Lyrics, 1 = Play Queue, 2 = Similar Tracks
     property bool isOpen: false
-    property int activeTab: 0
+    property int activeTab: 0 // Lyrics, queue, similar tracks
     property int lastTab: 0
     property int tabSlideDir: 1
+    readonly property color secondaryTextColor: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.80)
 
     onActiveTabChanged: {
         tabSlideDir = activeTab >= lastTab ? 1 : -1
@@ -20,8 +20,6 @@ Item {
 
     signal tabSelected(int index)
     signal closeRequested()
-    signal pullOffsetChanged(real offsetY)
-    signal pullFinished(bool dismiss)
     signal openAlbumRequested(string albumId)
     signal openArtistRequested(string artistId)
 
@@ -31,37 +29,42 @@ Item {
         anchors.fill: parent
         color: Theme.isDark ? "#0D0E12" : "#EEF1F7"
 
-        property real meshTime: 0.0
+        property real phase: 0.0
         property color meshColor1: Theme.dynamicPrimary
         property color meshColor2: Theme.dynamicSecondary
         property color meshColor3: Theme.dynamicAccent
 
-        Behavior on meshColor1 { ColorAnimation { duration: 750; easing.type: Easing.InOutQuad } }
-        Behavior on meshColor2 { ColorAnimation { duration: 750; easing.type: Easing.InOutQuad } }
-        Behavior on meshColor3 { ColorAnimation { duration: 750; easing.type: Easing.InOutQuad } }
+        Behavior on meshColor1 { enabled: ambientBackdrop.canAnimate; ColorAnimation { duration: 750; easing.type: Easing.InOutQuad } }
+        Behavior on meshColor2 { enabled: ambientBackdrop.canAnimate; ColorAnimation { duration: 750; easing.type: Easing.InOutQuad } }
+        Behavior on meshColor3 { enabled: ambientBackdrop.canAnimate; ColorAnimation { duration: 750; easing.type: Easing.InOutQuad } }
 
-        readonly property bool windowActive: !!Window.window
-            && Window.window.visible
-            && Window.window.visibility !== Window.Minimized
+        readonly property bool windowVisible: !!Window.window
+            && Window.window.visible && Window.window.visibility !== Window.Minimized
+
+        readonly property bool canAnimate: root.isOpen && root.visible && windowVisible
+            && GraphicsInfo.api !== GraphicsInfo.Software
 
         Timer {
-            interval: 42
+            interval: root.Window.active ? 50 : 100
             repeat: true
-            running: root.isOpen && root.visible && ambientBackdrop.windowActive && playerController.playing
-            onTriggered: ambientBackdrop.meshTime = (ambientBackdrop.meshTime + 0.042) % 6283.185
+            running: ambientBackdrop.canAnimate
+                && Theme.useDynamicCover && playerController.playing && !playerController.buffering
+            // Every wave completes a whole number of cycles before phase wraps.
+            onTriggered: ambientBackdrop.phase = (ambientBackdrop.phase + interval * 0.0001) % (2 * Math.PI)
         }
 
         ShaderEffect {
             anchors.fill: parent
-            // Keep the downsampled 256x144 layer attached during the slide-out animation.
-            layer.enabled: root.visible && ambientBackdrop.windowActive
-            layer.textureSize: Qt.size(256, 144)
+            // Soft gradients only need one small, linearly filtered render target.
+            visible: GraphicsInfo.api !== GraphicsInfo.Software
+            layer.enabled: visible && ambientBackdrop.windowVisible
+            layer.textureSize: Qt.size(160, 96)
             layer.smooth: true
             property color color1: ambientBackdrop.meshColor1
             property color color2: ambientBackdrop.meshColor2
             property color color3: ambientBackdrop.meshColor3
             property color baseColor: ambientBackdrop.color
-            property real time: ambientBackdrop.meshTime
+            property real phase: ambientBackdrop.phase
             property real isDark: Theme.isDark ? 1.0 : 0.0
 
             fragmentShader: "qrc:/qt/qml/YesPlayMusic/shaders/ambient_mesh.frag.qsb"
@@ -90,90 +93,8 @@ Item {
             anchors.fill: parent
         }
 
-        Row {
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: 94
-            spacing: 10
-
-            Rectangle {
-                height: 24
-                width: qualityTxt.implicitWidth + 16
-                radius: 12
-                visible: playerController.currentAudioBadge.length > 0
-                color: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.10)
-
-                Text {
-                    id: qualityTxt
-                    anchors.centerIn: parent
-                    text: playerController.currentAudioBadge
-                    textFormat: Text.PlainText
-                    color: Theme.textPrimary
-                    font.pixelSize: 11
-                    font.weight: Font.Bold
-                }
-            }
-        }
-
-        // Interactive center drag pill (click or pull downward to slide Now Playing closed)
-        Item {
-            anchors.centerIn: parent
-            width: 140
-            height: 34
-
-            Rectangle {
-                anchors.centerIn: parent
-                width: sheetDragArea.containsMouse || sheetDragArea.pressed ? 56 : 48
-                height: 5
-                radius: 3
-                color: Qt.rgba(
-                    Theme.textPrimary.r,
-                    Theme.textPrimary.g,
-                    Theme.textPrimary.b,
-                    sheetDragArea.containsMouse || sheetDragArea.pressed ? 0.40 : 0.22)
-
-                Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                Behavior on color { ColorAnimation { duration: 140 } }
-            }
-
-            MouseArea {
-                id: sheetDragArea
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                property real pressSceneY: 0
-                property real lastOffset: 0
-                property bool moved: false
-
-                onPressed: function(mouse) {
-                    pressSceneY = mapToItem(null, mouse.x, mouse.y).y
-                    lastOffset = 0
-                    moved = false
-                }
-                onPositionChanged: function(mouse) {
-                    if (!pressed)
-                        return
-                    const curSceneY = mapToItem(null, mouse.x, mouse.y).y
-                    const dy = Math.max(0, curSceneY - pressSceneY)
-                    if (dy > 3)
-                        moved = true
-                    if (!moved)
-                        return
-                    lastOffset = dy
-                    root.pullOffsetChanged(dy)
-                }
-                onReleased: {
-                    if (!moved)
-                        root.pullFinished(true)
-                    else
-                        root.pullFinished(lastOffset > Math.min(140, root.height * 0.18))
-                }
-                onCanceled: root.pullFinished(false)
-            }
-        }
-
-        // Collapse button
         IconButton {
+            id: collapseButton
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             anchors.rightMargin: 20
@@ -185,6 +106,27 @@ Item {
             iconName: "chevron-down"
             iconSize: 18
             onClicked: root.closeRequested()
+        }
+
+        SegmentedTabs {
+            anchors.right: collapseButton.left
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            tabHeight: 38
+            horizontalPadding: 13
+            fontSize: 13
+            bgColor: "transparent"
+            borderColor: "transparent"
+            pillColor: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.18)
+            activeTextColor: Theme.textPrimary
+            inactiveTextColor: root.secondaryTextColor
+            currentIndex: root.activeTab
+            items: [
+                { label: "歌词" },
+                { label: "播放队列 (" + playerController.queueModel.count + ")" },
+                { label: "相似推荐" }
+            ]
+            onActivated: function(idx) { root.tabSelected(idx) }
         }
     }
 
@@ -212,7 +154,7 @@ Item {
                 // Elevated Cover Jacket (ambient halo + rounded corners + playing/paused scale)
                 Item {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: Math.min(340, parent.width)
+                    width: Math.min(340, parent.width, Math.round(root.height * 0.48))
                     height: width
 
                     // Soft ambient shadow halo behind jacket
@@ -278,7 +220,7 @@ Item {
                                 width: Math.min(implicitWidth, playerController.currentAlbum.length > 0 ? parent.width * 0.56 : parent.width)
                                 text: playerController.currentArtist
                                 textFormat: Text.PlainText
-                                color: (artLinkMouse.enabled && artLinkMouse.containsMouse) ? Theme.textPrimary : Theme.textSecondary
+                                color: (artLinkMouse.enabled && artLinkMouse.containsMouse) ? Theme.textPrimary : root.secondaryTextColor
                                 font.pixelSize: 14
                                 font.underline: artLinkMouse.enabled && artLinkMouse.containsMouse
                                 elide: Text.ElideRight
@@ -296,7 +238,7 @@ Item {
                             Text {
                                 visible: playerController.currentAlbum.length > 0
                                 text: "·"
-                                color: Theme.textMuted
+                                color: root.secondaryTextColor
                                 font.pixelSize: 14
                             }
 
@@ -305,7 +247,7 @@ Item {
                                 width: Math.max(0, parent.width - x)
                                 text: playerController.currentAlbum
                                 textFormat: Text.PlainText
-                                color: (albLinkMouse.enabled && albLinkMouse.containsMouse) ? Theme.textPrimary : Theme.textSecondary
+                                color: (albLinkMouse.enabled && albLinkMouse.containsMouse) ? Theme.textPrimary : root.secondaryTextColor
                                 font.pixelSize: 14
                                 font.underline: albLinkMouse.enabled && albLinkMouse.containsMouse
                                 elide: Text.ElideRight
@@ -404,24 +346,40 @@ Item {
                         }
                     }
 
-                    Row {
+                    Item {
                         width: parent.width
+                        height: Math.max(elapsedTime.implicitHeight, audioQuality.implicitHeight)
 
                         Text {
+                            id: elapsedTime
                             text: npSeekBar.draggingSameTrack
                                 ? Theme.formatDurationMs(npSeekBar.frac * playerController.durationMs)
                                 : playerController.positionText
-                            color: Theme.textMuted
+                            color: root.secondaryTextColor
                             font.pixelSize: 12
                             font.family: "monospace"
-                            width: parent.width / 2
                         }
 
                         Text {
+                            id: audioQuality
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: Math.max(0, parent.width - 2 * (Math.max(elapsedTime.implicitWidth, remainingTime.implicitWidth) + 8))
+                            horizontalAlignment: Text.AlignHCenter
+                            text: playerController.currentAudioBadge
+                            textFormat: Text.PlainText
+                            color: root.secondaryTextColor
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            id: remainingTime
+                            anchors.right: parent.right
                             text: npSeekBar.draggingSameTrack
                                 ? ("-" + Theme.formatDurationMs(Math.max(0, (1.0 - npSeekBar.frac) * playerController.durationMs)))
                                 : playerController.remainingText
-                            color: Theme.textMuted
+                            color: root.secondaryTextColor
                             font.pixelSize: 12
                             font.family: "monospace"
                             horizontalAlignment: Text.AlignRight
@@ -442,7 +400,7 @@ Item {
                         radius: 18
                         iconName: "shuffle"
                         iconSize: 17
-                        iconColor: playerController.shuffle ? Theme.accent : Theme.textSecondary
+                        iconColor: playerController.shuffle ? Theme.accent : root.secondaryTextColor
                         onClicked: playerController.toggleShuffle()
                     }
 
@@ -490,39 +448,17 @@ Item {
                         radius: 18
                         iconName: playerController.repeatMode === 2 ? "repeat-1" : "repeat"
                         iconSize: 17
-                        iconColor: playerController.repeatMode === 0 ? Theme.textSecondary : Theme.accent
+                        iconColor: playerController.repeatMode === 0 ? root.secondaryTextColor : Theme.accent
                         onClicked: playerController.cycleRepeat()
                     }
                 }
             }
         }
 
-        // RIGHT COLUMN: Segmented Switcher + Lyrics / Queue / Similar
+        // RIGHT COLUMN: Lyrics / Queue / Similar
         Item {
             width: Math.round(Math.max(260, parent.width - Math.round(Math.min(400, (parent.width - parent.spacing) * 0.44)) - parent.spacing))
             height: parent.height
-
-            // Segmented Tabs Header (smooth sliding indicator pill)
-            SegmentedTabs {
-                id: rightTabs
-                anchors.top: parent.top
-                anchors.left: parent.left
-                tabHeight: 38
-                horizontalPadding: 16
-                fontSize: 13
-                bgColor: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.08)
-                borderColor: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.12)
-                pillColor: Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.18)
-                activeTextColor: Theme.textPrimary
-                inactiveTextColor: Theme.textSecondary
-                currentIndex: root.activeTab
-                items: [
-                    { label: "歌词" },
-                    { label: "播放队列 (" + playerController.queueModel.count + ")" },
-                    { label: "相似推荐" }
-                ]
-                onActivated: function(idx) { root.tabSelected(idx) }
-            }
 
             ParallelAnimation {
                 id: npTabAnim
@@ -532,17 +468,18 @@ Item {
 
             Item {
                 id: npTabBody
-                anchors.top: rightTabs.bottom
-                anchors.topMargin: 18
+                anchors.top: parent.top
+                anchors.topMargin: 9
                 width: parent.width
                 anchors.bottom: parent.bottom
 
-                // TAB 0: Apple Music 160Hz Lyrics
-                AppleLyricsView {
+                // Release the lyrics layer and delegates while browsing other tabs.
+                Loader {
                     anchors.fill: parent
-                    visible: root.activeTab === 0
-                    isOpen: root.isOpen
-                    isTabActive: root.activeTab === 0
+                    active: root.activeTab === 0
+                    sourceComponent: AppleLyricsView {
+                        isOpen: root.isOpen
+                    }
                 }
 
             // TAB 1: Play Queue (lazy-mounted)
@@ -583,7 +520,7 @@ Item {
                             visible: playerController.queueModel.count === 0
                             anchors.centerIn: parent
                             text: "当前播放队列为空"
-                            color: Theme.textSecondary
+                            color: root.secondaryTextColor
                             font.pixelSize: 13
                         }
                     }
@@ -628,7 +565,7 @@ Item {
                             visible: playerController.similarSongsModel.count === 0
                             anchors.centerIn: parent
                             text: "暂无相似歌曲推荐"
-                            color: Theme.textSecondary
+                            color: root.secondaryTextColor
                             font.pixelSize: 13
                         }
                     }

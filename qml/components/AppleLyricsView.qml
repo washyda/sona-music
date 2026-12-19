@@ -7,15 +7,26 @@ Item {
     id: root
 
     property bool isOpen: false
-    property bool isTabActive: true
 
     readonly property bool isWindowActive: !Window.window
         || (Window.window.visible && Window.window.visibility !== Window.Minimized)
     readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1.0
-    readonly property bool needsSmoothClock: isWindowActive
-        && isOpen
-        && isTabActive
-        && (lyricsController.hasWordTiming || lyricsController.interludeActive || lyricsController.introActive)
+    readonly property bool presented: isOpen && visible && isWindowActive
+    readonly property var activeWords: isWindowActive && lyricsController.hasWordTiming && lyricsController.activeIndex >= 0
+        ? lyricsController.model.wordsAt(lyricsController.activeIndex) : []
+    // Timings can overlap. Do not assume the final word ends last.
+    readonly property real sweepEndMs: {
+        const words = activeWords
+        let end = 0
+        for (let i = 0; i < words.length; ++i)
+            end = Math.max(end, Number(words[i].endMs), Number(words[i].startMs) + 60)
+        return end
+    }
+    readonly property bool dotsActive: lyricsController.interludeActive || lyricsController.introActive
+    readonly property bool needsSmoothClock: dotsActive || smoothPosMs < sweepEndMs
+    // Only words intersecting this slice subscribe to the per-frame clock.
+    readonly property int sliceMs: 250
+    readonly property real sliceStartMs: Math.floor(smoothPosMs / sliceMs) * sliceMs
 
     property real monoMs: 0
     property real anchorPosMs: 0
@@ -23,7 +34,7 @@ Item {
     property real smoothPosMs: 0
 
     function resyncClock() {
-        if (!needsSmoothClock)
+        if (!presented || (!dotsActive && sweepEndMs <= 0))
             return
         anchorPosMs = playerController.positionMs
         anchorMonoMs = monoMs
@@ -40,10 +51,8 @@ Item {
         lyricsList.scheduleTransition("open")
     }
 
-    onNeedsSmoothClockChanged: {
-        if (needsSmoothClock)
-            resyncClock()
-    }
+    onSweepEndMsChanged: resyncClock()
+    onDotsActiveChanged: resyncClock()
 
     // Material FastOutSlowIn cubic-bezier(0.4, 0.0, 0.2, 1.0)
     function fastOutSlowIn(x) {
@@ -68,22 +77,19 @@ Item {
         smoothPosMs = anchorPosMs
     }
 
-    onIsOpenChanged: {
-        if (isOpen)
+    onPresentedChanged: {
+        if (presented) {
             onPresentationEntered()
-        else
+        } else {
+            lyricsWheel.stopScroll()
+            resumeFollowTimer.stop()
             lyricsList.transActive = false
-    }
-
-    onIsTabActiveChanged: {
-        if (isTabActive)
-            onPresentationEntered()
-        else
-            lyricsList.transActive = false
+        }
     }
 
     Connections {
         target: playerController
+        enabled: root.presented
         function onProgressChanged() { root.resyncClock() }
         function onPlaybackStateChanged() { root.resyncClock() }
         function onTrackChanged() {
@@ -101,9 +107,7 @@ Item {
 
     FrameAnimation {
         id: motionDriver
-        running: root.isWindowActive
-            && root.isOpen
-            && root.isTabActive
+        running: root.presented
             && (lyricsList.transActive || (playerController.playing && !playerController.buffering && root.needsSmoothClock))
         onTriggered: {
             const dtMs = Math.max(0.0, Math.min(100.0, frameTime * 1000.0))
@@ -163,9 +167,13 @@ Item {
 
                     readonly property real wStart: Number(modelData.startMs)
                     readonly property real wEnd: Math.max(wStart + 60, Number(modelData.endMs))
-                    readonly property real wordProgress: Math.max(
-                        0.0,
-                        Math.min(1.0, (root.smoothPosMs - wStart) / (wEnd - wStart)))
+                    readonly property real wordProgress: {
+                        if (wEnd <= root.sliceStartMs)
+                            return 1
+                        if (wStart >= root.sliceStartMs + root.sliceMs)
+                            return 0
+                        return Math.max(0, Math.min(1, (root.smoothPosMs - wStart) / (wEnd - wStart)))
+                    }
                     readonly property bool isSweeping: wordProgress > 0.001 && wordProgress < 0.999
                     readonly property real splitX: wordCell.width * wordCell.wordProgress
                     readonly property real floatY: isSweeping
@@ -176,37 +184,22 @@ Item {
                     height: baseWord.implicitHeight
                     transform: Translate { y: wordCell.floatY }
 
-                    Text {
-                        id: baseWord
-                        visible: !wordCell.isSweeping
-                        text: wordCell.modelData.text
-                        textFormat: Text.PlainText
-                        renderType: Text.NativeRendering
-                        color: Theme.textPrimary
-                        opacity: wordCell.wordProgress >= 0.999 ? 1.0 : 0.36
-                        font.pixelSize: 30
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 0.45
-                        font.hintingPreference: Font.PreferNoHinting
-                        lineHeightMode: Text.ProportionalHeight
-                        lineHeight: 1.28
-                    }
-
-                    // Non-overlapping swept/unswept halves prevent double-blending antialiased glyph edges
+                    // Reuse the base glyph for the unsung half. Only an active sweep
+                    // needs two clipped draws. Keep both clips off otherwise.
                     Item {
-                        visible: wordCell.isSweeping
-                        x: -2
-                        y: 0
-                        width: wordCell.splitX + 2
-                        height: baseWord.implicitHeight
+                        x: wordCell.isSweeping ? wordCell.splitX : 0
+                        width: wordCell.width - x + 2
+                        height: wordCell.height
                         clip: wordCell.isSweeping
 
                         Text {
-                            x: 2
+                            id: baseWord
+                            x: -parent.x
                             text: wordCell.modelData.text
                             textFormat: Text.PlainText
                             renderType: Text.NativeRendering
                             color: Theme.textPrimary
+                            opacity: wordCell.wordProgress >= 0.999 ? 1.0 : 0.36
                             font.pixelSize: 30
                             font.weight: Font.DemiBold
                             font.letterSpacing: 0.45
@@ -218,25 +211,20 @@ Item {
 
                     Item {
                         visible: wordCell.isSweeping
-                        x: wordCell.splitX
-                        y: 0
-                        width: Math.max(0, wordCell.width - wordCell.splitX + 2)
-                        height: baseWord.implicitHeight
+                        x: -2
+                        width: wordCell.splitX + 2
+                        height: wordCell.height
                         clip: wordCell.isSweeping
 
                         Text {
-                            x: -wordCell.splitX
-                            text: wordCell.modelData.text
+                            x: 2
+                            text: baseWord.text
                             textFormat: Text.PlainText
                             renderType: Text.NativeRendering
                             color: Theme.textPrimary
-                            opacity: 0.36
-                            font.pixelSize: 30
-                            font.weight: Font.DemiBold
-                            font.letterSpacing: 0.45
-                            font.hintingPreference: Font.PreferNoHinting
+                            font: baseWord.font
                             lineHeightMode: Text.ProportionalHeight
-                            lineHeight: 1.28
+                            lineHeight: baseWord.lineHeight
                         }
                     }
                 }
@@ -401,7 +389,7 @@ Item {
         width: Math.round(root.width)
         height: Math.round(root.height)
         visible: lyricsList.count > 0
-        layer.enabled: lyricsList.count > 0 && root.isWindowActive && root.visible && root.isTabActive
+        layer.enabled: visible && root.isWindowActive && GraphicsInfo.api !== GraphicsInfo.Software
         layer.textureSize: Qt.size(
             Math.max(1, Math.round(width * root.dpr)),
             Math.max(1, Math.round(height * root.dpr)))
@@ -566,7 +554,7 @@ Item {
             }
 
             function startTransitionToActive(mode) {
-                if (userScrolling || !root.isOpen || !root.isTabActive || width <= 0 || height <= 0 || count <= 0)
+                if (userScrolling || !root.presented || width <= 0 || height <= 0 || count <= 0)
                     return
                 const idx = lyricsController.activeIndex
                 if (idx < 0 || idx >= count) {
@@ -624,9 +612,10 @@ Item {
                 const prevMidIdx = indexAt(16, savedY + height * 0.5)
                 let item = itemAtIndex(idx)
                 const hadItem = Boolean(item)
-                if (!item || mode === "open") {
-                    programmaticScrolling = true
+                if (flicking)
                     cancelFlick()
+                if (!item) {
+                    programmaticScrolling = true
                     positionViewAtIndex(idx, ListView.Center)
                     forceLayout()
                     item = itemAtIndex(idx)
@@ -720,6 +709,7 @@ Item {
 
             Connections {
                 target: lyricsController
+                enabled: root.presented
                 function onActiveIndexChanged() {
                     if (lyricsList.userScrolling)
                         return
@@ -789,9 +779,6 @@ Item {
                 readonly property int dist: lyricsController.activeIndex >= 0
                     ? Math.abs(index - lyricsController.activeIndex)
                     : 0
-                readonly property var wordList: (hasWordTiming && isCurrent)
-                    ? lyricsController.model.wordsAt(index)
-                    : []
                 readonly property bool showInterludeDots: isCurrent && lyricsController.interludeActive
                 readonly property real textAreaWidth: Math.max(120, Math.floor(lyricsList.width - 40))
 
@@ -800,15 +787,16 @@ Item {
                     if (!lyricsList.transActive || Math.abs(lyricsList.transInitOffset) < 0.5)
                         return 0.0
                     const initOff = lyricsList.transInitOffset
-                    const curOff = lyricsList.transCurOffset
                     const pivot = lyricsList.transPivot
                     if (initOff > 0.0 && index > pivot) {
+                        const curOff = lyricsList.transCurOffset
                         const lagSteps = Math.min(index - pivot, 8)
                         const factor = 1.0 + lagSteps * 0.14
                         const rowOff = initOff * Math.min(1.0, (curOff / initOff) * factor)
                         return rowOff - curOff
                     }
                     if (initOff < 0.0 && index < pivot) {
+                        const curOff = lyricsList.transCurOffset
                         const lagSteps = Math.min(pivot - index, 8)
                         const factor = 1.0 + lagSteps * 0.14
                         const rowOff = initOff * Math.min(1.0, (curOff / initOff) * factor)
@@ -914,9 +902,9 @@ Item {
                         // Word-by-word Apple Music karaoke sweep + subtle float for active cue-timed line only
                         Loader {
                             id: wordFlowLoader
-                            property var words: lyricDelegate.wordList
+                            property var words: active ? root.activeWords : null
                             property real areaWidth: lyricDelegate.textAreaWidth
-                            active: lyricDelegate.wordList.length > 0
+                            active: lyricDelegate.isCurrent && lyricDelegate.hasWordTiming && root.activeWords.length > 0
                             visible: active
                             width: lyricDelegate.textAreaWidth
                             sourceComponent: wordFlowComp

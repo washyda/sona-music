@@ -164,12 +164,14 @@ QHash<int, QByteArray> TrackListModel::roleNames() const {
 }
 
 void TrackListModel::prepareItems(QVector<TrackItem>& items) {
-    for (TrackItem& item : items) {
-        if (item.durationText.isEmpty()) {
-            item.durationText = MediaFormat::formatDuration(item.durationSec);
+    // Queuing a prepared library model should share its storage until a real edit.
+    for (qsizetype i = 0; i < items.size(); ++i) {
+        if (items.at(i).durationText.isEmpty()) {
+            items[i].durationText = MediaFormat::formatDuration(items.at(i).durationSec);
         }
+        const auto& item = items.at(i);
         if (item.audioBadge.isEmpty() && (!item.suffix.isEmpty() || item.bitRate > 0)) {
-            item.audioBadge = MediaFormat::formatAudioBadge(item.suffix, item.bitRate);
+            items[i].audioBadge = MediaFormat::formatAudioBadge(item.suffix, item.bitRate);
         }
     }
 }
@@ -177,8 +179,8 @@ void TrackListModel::prepareItems(QVector<TrackItem>& items) {
 bool TrackListModel::syncStarredSet(const QSet<QString>& starredIds) {
     bool changed = false;
     for (int i = 0; i < m_items.size(); ++i) {
-        const bool nextStarred = starredIds.contains(m_items[i].id);
-        if (m_items[i].starred != nextStarred) {
+        const bool nextStarred = starredIds.contains(m_items.at(i).id);
+        if (m_items.at(i).starred != nextStarred) {
             m_items[i].starred = nextStarred;
             const QModelIndex idx = index(i, 0);
             emit dataChanged(idx, idx, {StarredRole});

@@ -24,6 +24,7 @@ class LibraryController : public QObject {
     Q_PROPERTY(QString serverType READ serverType NOTIFY serverInfoChanged)
     Q_PROPERTY(QString serverVersion READ serverVersion NOTIFY serverInfoChanged)
     Q_PROPERTY(bool openSubsonic READ openSubsonic NOTIFY serverInfoChanged)
+    Q_PROPERTY(QString cacheSummaryText READ cacheSummaryText NOTIFY catalogCacheChanged)
 
     Q_PROPERTY(AlbumListModel* frequentAlbums READ frequentAlbums CONSTANT)
     Q_PROPERTY(AlbumListModel* newestAlbums READ newestAlbums CONSTANT)
@@ -85,6 +86,7 @@ public:
     QString serverType() const { return m_serverType; }
     QString serverVersion() const { return m_serverVersion; }
     bool openSubsonic() const { return m_openSubsonic; }
+    QString cacheSummaryText() const;
 
     AlbumListModel* frequentAlbums() { return &m_frequentAlbums; }
     AlbumListModel* newestAlbums() { return &m_newestAlbums; }
@@ -147,6 +149,7 @@ public:
 
     Q_INVOKABLE void refreshHome();
     Q_INVOKABLE void refreshRandomSongs();
+    Q_INVOKABLE void clearCatalogCache();
     Q_INVOKABLE void ensureLibraryAlbumsLoaded();
     Q_INVOKABLE void ensureArtistsLoaded();
     Q_INVOKABLE void ensureAllSongsLoaded();
@@ -179,6 +182,7 @@ signals:
     void starredStateChanged();
     void detailChanged();
     void searchChanged();
+    void catalogCacheChanged();
     void songStarredUpdated(const QString& songId, bool starred);
     void starredSongsSynced(const QSet<QString>& starredIds);
 
@@ -192,9 +196,10 @@ private:
         error.clear();
         emit (this->*stateSignal)();
         const quint64 gen = m_sessionGeneration;
+        const quint64 catalogGen = m_catalogGeneration;
         QPointer<LibraryController> self(this);
-        fetch([self, gen, &loaded, &loading, &error, &model, stateSignal](auto items, const QString& err) {
-            if (!self || gen != self->m_sessionGeneration) {
+        fetch([self, gen, catalogGen, &loaded, &loading, &error, &model, stateSignal](auto items, const QString& err) {
+            if (!self || gen != self->m_sessionGeneration || catalogGen != self->m_catalogGeneration) {
                 return;
             }
             loading = false;
@@ -202,6 +207,7 @@ private:
                 loaded = true;
                 error.clear();
                 model.setItems(std::move(items));
+                emit self->catalogCacheChanged();
             } else {
                 error = err;
             }
@@ -226,6 +232,7 @@ private:
     QPointer<SettingsStore> m_settings;
 
     quint64 m_sessionGeneration = 0;
+    quint64 m_catalogGeneration = 0;
     quint64 m_albumBrowseGeneration = 0;
     quint64 m_detailGeneration = 0;
     quint64 m_searchGeneration = 0;

@@ -25,6 +25,7 @@ qt_standard_project_setup(REQUIRES 6.5)
 
 set(CORE_SOURCES
     src/core/AsyncGate.h
+    src/core/MediaRuntime.h
     src/core/SettingsStore.h
     src/core/SettingsStore.cpp
     src/core/Models.h
@@ -187,6 +188,8 @@ if(BUILD_TESTING)
         src/core/CoverColorExtractor.cpp
         src/core/LyricsController.h
         src/core/LyricsController.cpp
+        src/core/LibraryController.h
+        src/core/LibraryController.cpp
         src/core/PlayerController.h
         src/core/PlayerController.cpp
     )

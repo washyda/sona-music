@@ -2,7 +2,9 @@
 
 #include "core/CoverColorExtractor.h"
 #include "core/CoverImageProvider.h"
+#include "core/LibraryController.h"
 #include "core/LyricsController.h"
+#include "core/MediaRuntime.h"
 #include "core/Models.h"
 #include "core/PlayerController.h"
 #include "core/SettingsStore.h"
@@ -10,18 +12,22 @@
 
 #include <QBuffer>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMediaDevices>
 #include <QObject>
 #include <QQuickImageResponse>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThread>
+#include <QtEndian>
 #include <QtTest/QtTest>
 
 #include <memory>
@@ -67,7 +73,176 @@ void sendHttpResponse(QTcpSocket* sock, const QByteArray& body, const QByteArray
     sock->flush();
     sock->disconnectFromHost();
 }
+
+QByteArray buildSilentWav(int durationSec = 6, int sampleRate = 8000) {
+    const quint16 channels = 1;
+    const quint16 bitsPerSample = 16;
+    const quint32 dataSize = static_cast<quint32>(durationSec * sampleRate * channels * (bitsPerSample / 8));
+    const quint32 riffSize = 36 + dataSize;
+    const quint32 byteRate = static_cast<quint32>(sampleRate * channels * (bitsPerSample / 8));
+    const quint16 blockAlign = static_cast<quint16>(channels * (bitsPerSample / 8));
+
+    QByteArray wav;
+    wav.reserve(static_cast<int>(44 + dataSize));
+    auto appendU16 = [&wav](quint16 v) {
+        char buf[2];
+        qToLittleEndian(v, buf);
+        wav.append(buf, 2);
+    };
+    auto appendU32 = [&wav](quint32 v) {
+        char buf[4];
+        qToLittleEndian(v, buf);
+        wav.append(buf, 4);
+    };
+
+    wav.append("RIFF", 4);
+    appendU32(riffSize);
+    wav.append("WAVEfmt ", 8);
+    appendU32(16);
+    appendU16(1);  // PCM
+    appendU16(channels);
+    appendU32(static_cast<quint32>(sampleRate));
+    appendU32(byteRate);
+    appendU16(blockAlign);
+    appendU16(bitsPerSample);
+    wav.append("data", 4);
+    appendU32(dataSize);
+    wav.append(QByteArray(static_cast<int>(dataSize), '\0'));
+    return wav;
+}
+
+class ThreadedAudioServer {
+public:
+    explicit ThreadedAudioServer(QByteArray audioBytes)
+        : m_audioBytes(std::move(audioBytes)) {}
+
+    ~ThreadedAudioServer() { stop(); }
+
+    bool start() {
+        m_thread = std::make_unique<QThread>();
+        m_worker = new QObject();
+        m_worker->moveToThread(m_thread.get());
+        m_thread->start();
+
+        quint16 boundPort = 0;
+        QMetaObject::invokeMethod(
+            m_worker,
+            [this, &boundPort]() {
+                m_server = new QTcpServer(m_worker);
+                if (!m_server->listen(QHostAddress::LocalHost, 0)) {
+                    return;
+                }
+                boundPort = m_server->serverPort();
+                QObject::connect(m_server, &QTcpServer::newConnection, m_server, [this]() {
+                    while (QTcpSocket* sock = m_server->nextPendingConnection()) {
+                        QObject::connect(sock, &QTcpSocket::readyRead, sock, [this, sock]() {
+                            const QByteArray req = sock->readAll();
+                            if (req.contains("/rest/stream.view")) {
+                                if (req.contains("id=broken")) {
+                                    const QByteArray resp =
+                                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                                    sock->write(resp);
+                                    sock->flush();
+                                    sock->disconnectFromHost();
+                                    return;
+                                }
+                                // Serve chunked without Accept-Ranges to mirror Navidrome transcoding streams.
+                                QByteArray resp =
+                                    "HTTP/1.1 200 OK\r\n"
+                                    "Content-Type: audio/wav\r\n"
+                                    "Transfer-Encoding: chunked\r\n"
+                                    "Connection: close\r\n\r\n";
+                                for (qsizetype off = 0; off < m_audioBytes.size(); off += 16384) {
+                                    const QByteArray chunk = m_audioBytes.mid(off, 16384);
+                                    resp.append(QByteArray::number(chunk.size(), 16));
+                                    resp.append("\r\n");
+                                    resp.append(chunk);
+                                    resp.append("\r\n");
+                                }
+                                resp.append("0\r\n\r\n");
+                                sock->write(resp);
+                                sock->flush();
+                                sock->disconnectFromHost();
+                                return;
+                            }
+                            QByteArray body = R"({"subsonic-response":{"status":"ok"}})";
+                            if (req.contains("/rest/getSimilarSongs2.view")) {
+                                body = R"({"subsonic-response":{"status":"ok","similarSongs2":{"song":[]}}})";
+                            } else if (req.contains("/rest/getLyricsBySongId.view")) {
+                                body = R"({"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[]}}})";
+                            }
+                            sendHttpResponse(sock, body);
+                        });
+                        QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                    }
+                });
+            },
+            Qt::BlockingQueuedConnection);
+        m_port = boundPort;
+        return m_port != 0;
+    }
+
+    void stop() {
+        if (!m_thread) {
+            return;
+        }
+        if (m_worker) {
+            QMetaObject::invokeMethod(
+                m_worker,
+                [this]() {
+                    if (m_server) {
+                        m_server->close();
+                    }
+                    delete m_worker;
+                    m_worker = nullptr;
+                    m_server = nullptr;
+                },
+                Qt::BlockingQueuedConnection);
+        }
+        m_thread->quit();
+        m_thread->wait();
+        m_thread.reset();
+    }
+
+    quint16 port() const { return m_port; }
+
+private:
+    QByteArray m_audioBytes;
+    std::unique_ptr<QThread> m_thread;
+    QObject* m_worker = nullptr;
+    QTcpServer* m_server = nullptr;
+    quint16 m_port = 0;
+};
 }  // namespace
+
+void SonaCoreTests::initTestCase() {
+    configureAudioOnlyMediaRuntime();
+}
+
+void SonaCoreTests::pagedModelReleasesStorage() {
+    TrackListModel tracks;
+    QSignalSpy inserted(&tracks, &QAbstractItemModel::rowsInserted);
+    for (int page = 0; page < 8; ++page) {
+        QVector<TrackItem> batch(128);
+        batch.first().id = QString::number(page);
+        tracks.appendItems(std::move(batch));
+    }
+    QCOMPARE(inserted.count(), 8);
+    QCOMPARE(tracks.count(), 1024);
+    TrackListModel queue;
+    queue.setItems(tracks.items());
+    QVERIFY(!queue.setStarred("missing", true));
+    QVERIFY(!queue.syncStarredSet({}));
+    QVERIFY(queue.items().isSharedWith(tracks.items()));
+    QVERIFY(queue.setStarred("7", true));
+    QVERIFY(!tracks.items().at(896).starred);
+    QVERIFY(queue.items().at(896).starred);
+    const auto snapshot = tracks.items();
+    tracks.clear();
+    QCOMPARE(tracks.items().capacity(), 0);
+    QCOMPARE(snapshot.size(), 1024);
+    QCOMPARE(queue.items().at(896).id, QStringLiteral("7"));
+}
 
 void SonaCoreTests::playlistGetAndArtistInitial() {
         static_assert(AlbumListModel::StarredRole == 267, "Keep RecordShelfView.qml StarredRole check in sync");
@@ -227,6 +402,48 @@ void SonaCoreTests::subsonicAsyncNoCredsAndMidParseDestroy() {
         QVERIFY(!calledAfterDestroy);
     }
 
+void SonaCoreTests::completedReplyTeardown() {
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    connect(&server, &QTcpServer::newConnection, &server, [&server]() {
+        while (auto* socket = server.nextPendingConnection()) {
+            connect(socket, &QTcpSocket::readyRead, socket, [socket]() {
+                socket->readAll();
+                sendHttpResponse(socket, R"({"subsonic-response":{"status":"ok"}})");
+            });
+        }
+    });
+
+    // Exit the event loop before the finished reply's deferred delete runs.
+    QEventLoop loop;
+    auto client = std::make_unique<SubsonicClient>();
+    client->setCredentials(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()), "u", "p");
+    bool completed = false;
+    client->ping([&](const ServerInfoResult&, const QString& error) {
+        completed = error.isEmpty();
+        loop.quit();
+    });
+    QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+    loop.exec();
+    QVERIFY(completed);
+    client.reset();
+}
+
+void SonaCoreTests::pendingCoverTeardown() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    SubsonicClient client;
+    auto provider = std::make_unique<CoverImageProvider>(&client, dir.path());
+    std::unique_ptr<QQuickImageResponse> pending(provider->requestImageResponse("pending", QSize(128, 128)));
+    QSignalSpy finished(pending.get(), &QQuickImageResponse::finished);
+    provider.reset();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 1000);
+    QVERIFY(!pending->textureFactory());
+    pending->cancel();
+    QCoreApplication::processEvents();
+    QCOMPARE(finished.count(), 1);
+}
+
 void SonaCoreTests::lyricsInterludeAndStructuredEdgeCases() {
         bool synced = false;
         const QString lrc = QStringLiteral("[00:10.00]Line one\n[00:20.00]Line two\n");
@@ -378,6 +595,46 @@ void SonaCoreTests::lyricsInterludeAndStructuredEdgeCases() {
         QVERIFY(!explicitCtrl.interludeActive());
     }
 
+void SonaCoreTests::lyricsAsyncFallbackAndTrackSwitch() {
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    SubsonicClient client;
+    client.setCredentials(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()),
+                          QStringLiteral("alice"), QStringLiteral("secret"));
+    LyricsController lyrics(&client);
+    int fallbackCount = 0;
+    connect(&server, &QTcpServer::newConnection, &server, [&]() {
+        while (auto* sock = server.nextPendingConnection()) {
+            connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                const auto request = sock->readAll();
+                if (request.contains("/rest/getLyrics.view")) {
+                    ++fallbackCount;
+                    sendHttpResponse(sock, R"({"subsonic-response":{"status":"ok","lyrics":{"value":"[00:00]Intro\n[00:03]<00:03>One <00:04>two"}}})");
+                } else {
+                    sendHttpResponse(sock, R"({"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[]}}})");
+                }
+            });
+        }
+    });
+
+    lyrics.loadForTrack("old", "artist", "old");
+    lyrics.loadForTrack("new", "artist", "new");
+    lyrics.updatePosition(3500);
+    QTRY_VERIFY(!lyrics.loading() && lyrics.hasLyrics());
+    QCOMPARE(fallbackCount, 1);
+    QCOMPARE(lyrics.activeIndex(), 1);
+    QVERIFY(lyrics.hasWordTiming());
+    QCOMPARE(lyrics.model()->wordsAt(1).size(), 2);
+    QCOMPARE(lyrics.cachedTrackCount(), 1);
+
+    lyrics.prefetchForTrack("next", "artist", "next");
+    lyrics.loadForTrack("next", "artist", "next");
+    QTRY_VERIFY(!lyrics.loading() && lyrics.hasLyrics());
+    QCOMPARE(fallbackCount, 2);
+    QCOMPARE(lyrics.activeIndex(), 0);
+    QCOMPARE(lyrics.cachedTrackCount(), 2);
+}
+
 void SonaCoreTests::coverCancelContractAndShutdownSafety() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -466,6 +723,22 @@ void SonaCoreTests::coverCancelContractAndShutdownSafety() {
         QTRY_VERIFY(secondDone);
         QVERIFY2(secondErr.isEmpty(), qPrintable(secondErr));
         QVERIFY(!secondResult.isNull());
+
+        // Exhaust all download slots several times. Finishing a decode must admit more work.
+        int delivered = 0;
+        int failures = 0;
+        QObject receiver;
+        for (int i = 0; i < 24; ++i) {
+            provider->fetchCoverAsync(QStringLiteral("burst-%1").arg(i), 128, &receiver,
+                [&](const QImage& image, const QString& error) {
+                    ++delivered;
+                    if (image.isNull() || !error.isEmpty()) {
+                        ++failures;
+                    }
+                });
+        }
+        QTRY_COMPARE(delivered, 24);
+        QCOMPARE(failures, 0);
 
         // Queue fresh requests and destroy provider immediately to exercise teardown ordering.
         for (int i = 0; i < 16; ++i) {
@@ -831,6 +1104,331 @@ void SonaCoreTests::playerControllerSaveAndRestoreSession() {
         QCOMPARE(afterDestruct.positionMs, qint64(91000));
         QVERIFY(afterDestruct.queue[1].starred);
         QVERIFY(!settings.loadPlaybackState(baseUrl, bob).isValid());
+}
+
+void SonaCoreTests::playerControllerAudioSwitchAndErrorResilience() {
+        ThreadedAudioServer server(buildSilentWav(8, 8000));
+        QVERIFY(server.start());
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cfgDir = QDir(dir.path()).filePath(QStringLiteral("SonaMusic"));
+        const QString cacheDir = QDir(dir.path()).filePath(QStringLiteral("Cache"));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(server.port());
+
+        SettingsStore settings(cfgDir);
+        settings.setVolume(0.0);
+        SubsonicClient client;
+        client.setCredentials(baseUrl, QStringLiteral("alice"), QStringLiteral("secret"));
+        CoverImageProvider coverProvider(&client, cacheDir);
+        CoverColorExtractor colorExtractor(&coverProvider);
+        LyricsController lyrics(&client);
+
+        TrackListModel source;
+        source.setItems({
+            makeTestTrack(QStringLiteral("ok-wav"), QStringLiteral("Silent Track"), 8, QStringLiteral("wav"), 128),
+            makeTestTrack(QStringLiteral("broken"), QStringLiteral("Broken Track"), 8, QStringLiteral("wav"), 128),
+        });
+
+        PlayerController player(&client, &settings, &lyrics, &colorExtractor, &coverProvider);
+        player.toggleMute();  // Ensure silent test execution even on hosts with live audio sinks.
+        QVERIFY(player.muted());
+
+        // Start playback on chunked non-Range audio stream and confirm progress advances.
+        player.playFromModel(&source, 0);
+        QTRY_VERIFY_WITH_TIMEOUT(player.playing(), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(player.positionMs() >= 150, 4000);
+        QVERIFY(player.m_hasActiveStream);
+        QVERIFY(player.errorText().isEmpty());
+
+        // 1. In-place audio output device switch must not recreate QAudioOutput or break stream progress.
+        const QAudioOutput* const initialOutputPtr = player.m_audioOutput.get();
+        const QAudioDevice defaultDev = QMediaDevices::defaultAudioOutput();
+        const auto outputs = QMediaDevices::audioOutputs();
+        QAudioDevice altDev;
+        for (const auto& dev : outputs) {
+            if (!dev.isNull() && dev.id() != defaultDev.id()) {
+                altDev = dev;
+                break;
+            }
+        }
+        if (!altDev.isNull() && !defaultDev.isNull()) {
+            const qint64 posBeforeSwitch = player.positionMs();
+            player.applyAudioOutputDevice(altDev, true);
+            QCOMPARE(player.m_audioOutput.get(), initialOutputPtr);
+            QCOMPARE(player.m_audioOutput->device().id(), altDev.id());
+            QVERIFY(player.m_hasActiveStream);
+            QVERIFY(player.errorText().isEmpty());
+            QTRY_VERIFY_WITH_TIMEOUT(player.positionMs() > posBeforeSwitch + 150, 3000);
+
+            const qint64 posBeforeBack = player.positionMs();
+            player.applyAudioOutputDevice(defaultDev, true);
+            QCOMPARE(player.m_audioOutput.get(), initialOutputPtr);
+            QCOMPARE(player.m_audioOutput->device().id(), defaultDev.id());
+            QVERIFY(player.m_hasActiveStream);
+            QVERIFY(player.errorText().isEmpty());
+            QTRY_VERIFY_WITH_TIMEOUT(player.positionMs() > posBeforeBack + 150, 3000);
+        }
+
+        // 2. Same-device preferredFormat change while playing defers recreation instead of interrupting demuxer.
+        if (!defaultDev.isNull()) {
+            QAudioFormat differentFmt = defaultDev.preferredFormat();
+            differentFmt.setSampleRate(differentFmt.sampleRate() == 48000 ? 44100 : 48000);
+            player.m_activeAudioFormat = differentFmt;
+            const qint64 posBeforeFmt = player.positionMs();
+            player.applyAudioOutputDevice(defaultDev, true);
+            QCOMPARE(player.m_audioOutput.get(), initialOutputPtr);
+            QVERIFY(player.m_audioFormatStale);
+            QVERIFY(player.m_hasActiveStream);
+            QVERIFY(player.errorText().isEmpty());
+            QTRY_VERIFY_WITH_TIMEOUT(player.positionMs() > posBeforeFmt + 150, 3000);
+        }
+
+        // 3. Non-fatal backend error while playback stays active must NOT clear m_hasActiveStream or freeze progress.
+        const qint64 posBeforeNonFatal = player.positionMs();
+        player.handlePlayerError(
+            QMediaPlayer::ResourceError,
+            QStringLiteral("Failed to seek: Function not implemented"));
+        QVERIFY(player.m_hasActiveStream);
+        QVERIFY(player.m_desiredPlaying);
+        QVERIFY(player.errorText().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(player.positionMs() > posBeforeNonFatal + 150, 3000);
+
+        // 4. Pause & resume keep working cleanly at the live position.
+        player.togglePlayPause();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.playing(), 2000);
+        const qint64 pausedPos = player.positionMs();
+        player.togglePlayPause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.playing(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(player.positionMs() > pausedPos + 150, 3000);
+
+        // 5. A stale m_awaitingMediaLoad flag self-heals when media is already BufferedMedia/LoadedMedia.
+        const qint64 posBeforeHeal = player.positionMs();
+        player.m_awaitingMediaLoad = true;
+        QTRY_VERIFY_WITH_TIMEOUT(!player.m_awaitingMediaLoad, 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(player.positionMs() > posBeforeHeal + 150, 3000);
+
+        // 6. Same-second seek in transcoding mode does not leave m_awaitingMediaLoad stuck.
+        settings.setAudioFormat(QStringLiteral("mp3"));
+        player.playFromModel(&source, 0);
+        QTRY_VERIFY_WITH_TIMEOUT(player.playing(), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.m_awaitingMediaLoad, 4000);
+        player.seekMs(500);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.m_awaitingMediaLoad, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(player.positionMs() > 650, 4000);
+
+        // 7. Deferred format recreation completes once stopped.
+        if (!defaultDev.isNull()) {
+            player.m_audioFormatStale = true;
+            player.stopPlayerQuietly(false);
+            player.applyAudioOutputDevice(defaultDev, false);
+            QVERIFY(!player.m_audioFormatStale);
+        }
+
+        // 8. Fatal load failure (HTTP 404) still clears stream lifecycle and reports errorText.
+        settings.setAudioFormat(QStringLiteral("raw"));
+        player.playFromModel(&source, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.errorText().isEmpty(), 4000);
+        QVERIFY(!player.m_hasActiveStream);
+        QVERIFY(!player.playing());
+}
+
+void SonaCoreTests::cacheManagementLyricsCoverAndLibrary() {
+        auto makePng = [](const QColor& color) {
+            QImage img(32, 32, QImage::Format_ARGB32);
+            img.fill(color);
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "PNG");
+            return bytes;
+        };
+        const QByteArray redPng = makePng(QColor(220, 40, 40));
+        const QByteArray bluePng = makePng(QColor(40, 90, 230));
+
+        int lyricsVersion = 1;
+        int catalogVersion = 1;
+        bool serveBlueCover = false;
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (QTcpSocket* sock = server.nextPendingConnection()) {
+                connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                    const QByteArray req = sock->readAll();
+                    if (req.contains("/rest/getCoverArt.view")) {
+                        sendHttpResponse(sock, serveBlueCover ? bluePng : redPng, "image/png");
+                        return;
+                    }
+                    if (req.contains("/rest/getLyricsBySongId.view")) {
+                        const QString prefix = lyricsVersion == 1
+                            ? QStringLiteral("Old")
+                            : (lyricsVersion == 2 ? QStringLiteral("New") : QStringLiteral("Fresh"));
+                        const QByteArray body = QStringLiteral(
+                            R"({"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":0,"value":"%1 line 1"},{"start":10000,"value":"%1 line 2"}]}]}}})")
+                            .arg(prefix)
+                            .toUtf8();
+                        sendHttpResponse(sock, body);
+                        return;
+                    }
+                    if (req.contains("/rest/ping.view")) {
+                        sendHttpResponse(
+                            sock,
+                            R"({"subsonic-response":{"status":"ok","type":"Navidrome","serverVersion":"0.54.0","openSubsonic":true}})");
+                        return;
+                    }
+                    if (req.contains("/rest/getAlbumList2.view")) {
+                        const QString name = catalogVersion == 1 ? QStringLiteral("Album V1") : QStringLiteral("Album V2");
+                        const QByteArray body = QStringLiteral(
+                            R"({"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al-1","name":"%1","artist":"Artist","songCount":5,"duration":600}]}}})")
+                            .arg(name)
+                            .toUtf8();
+                        sendHttpResponse(sock, body);
+                        return;
+                    }
+                    if (req.contains("/rest/getRandomSongs.view")) {
+                        sendHttpResponse(
+                            sock,
+                            R"({"subsonic-response":{"status":"ok","randomSongs":{"song":[{"id":"sg-1","title":"Song One","artist":"Artist","album":"Album","duration":180}]}}})");
+                        return;
+                    }
+                    if (req.contains("/rest/getPlaylists.view")) {
+                        const QString name = catalogVersion == 1 ? QStringLiteral("Playlist V1") : QStringLiteral("Playlist V2");
+                        const QByteArray body = QStringLiteral(
+                            R"({"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"%1","songCount":3,"duration":300}]}}})")
+                            .arg(name)
+                            .toUtf8();
+                        sendHttpResponse(sock, body);
+                        return;
+                    }
+                    if (req.contains("/rest/getStarred2.view")) {
+                        sendHttpResponse(
+                            sock,
+                            R"({"subsonic-response":{"status":"ok","starred2":{"artist":[],"album":[],"song":[]}}})");
+                        return;
+                    }
+                    sendHttpResponse(sock, R"({"subsonic-response":{"status":"ok"}})");
+                });
+            }
+        });
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cfgDir = QDir(dir.path()).filePath(QStringLiteral("SonaMusic"));
+        const QString cacheDir = QDir(dir.path()).filePath(QStringLiteral("Covers"));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+
+        SettingsStore settings(cfgDir);
+        SubsonicClient client;
+        client.setCredentials(baseUrl, QStringLiteral("alice"), QStringLiteral("secret"));
+
+        // 1. LyricsController cache stats, single-track reload, and clearCacheAndReload preserving position
+        {
+            LyricsController lyrics(&client);
+            QCOMPARE(lyrics.cachedTrackCount(), 0);
+            QCOMPARE(lyrics.cacheBytes(), qint64(0));
+            QCOMPARE(lyrics.cacheSummaryText(), QStringLiteral("暂无内存缓存"));
+
+            lyrics.loadForTrack(QStringLiteral("s1"), QStringLiteral("Artist"), QStringLiteral("Title"));
+            QTRY_VERIFY(!lyrics.loading() && lyrics.hasLyrics());
+            QCOMPARE(lyrics.cachedTrackCount(), 1);
+            QVERIFY(lyrics.cacheBytes() > 0);
+            QVERIFY(lyrics.cacheSummaryText().contains(QStringLiteral("1 首")));
+            QCOMPARE(lyrics.model()->items().first().text, QStringLiteral("Old line 1"));
+
+            lyrics.updatePosition(12000);
+            QCOMPARE(lyrics.activeIndex(), 1);
+
+            lyrics.prefetchForTrack(QStringLiteral("s2"), QStringLiteral("Artist 2"), QStringLiteral("Title 2"));
+            QTRY_COMPARE(lyrics.cachedTrackCount(), 2);
+
+            // reloadCurrentLyrics refreshes only current track and preserves active line position
+            lyricsVersion = 2;
+            lyrics.reloadCurrentLyrics();
+            QTRY_VERIFY(!lyrics.loading() && lyrics.hasLyrics()
+                        && lyrics.model()->items().first().text == QStringLiteral("New line 1"));
+            QCOMPARE(lyrics.activeIndex(), 1);
+            QCOMPARE(lyrics.cachedTrackCount(), 2);
+
+            // clearCacheAndReload clears all cached tracks then reloads current track preserving position
+            lyricsVersion = 3;
+            lyrics.clearCacheAndReload();
+            QCOMPARE(lyrics.cachedTrackCount(), 0);
+            QTRY_VERIFY(!lyrics.loading() && lyrics.hasLyrics()
+                        && lyrics.model()->items().first().text == QStringLiteral("Fresh line 1"));
+            QCOMPARE(lyrics.activeIndex(), 1);
+            QCOMPARE(lyrics.cachedTrackCount(), 1);
+
+            lyrics.clearCache();
+            QCOMPARE(lyrics.cachedTrackCount(), 0);
+            QCOMPARE(lyrics.cacheBytes(), qint64(0));
+            QCOMPARE(lyrics.cacheSummaryText(), QStringLiteral("暂无内存缓存"));
+        }
+
+        // 2. CoverCacheController stats, RAM-only clear, generation busting & CoverColorExtractor refresh
+        {
+            CoverImageProvider coverProvider(&client, cacheDir);
+            CoverCacheController coverCache(&coverProvider);
+            CoverColorExtractor colorExtractor(&coverProvider);
+            auto conn = connect(&coverCache, &CoverCacheController::cacheGenerationChanged, &colorExtractor, [&colorExtractor]() {
+                colorExtractor.refreshCurrentCover();
+            });
+
+            QCOMPARE(coverCache.cacheDirPath(), cacheDir);
+            QCOMPARE(coverCache.cacheGeneration(), 0);
+
+            colorExtractor.extractForCover(QStringLiteral("cov1"));
+            QTRY_VERIFY(coverCache.cachedFileCount() >= 1);
+            QTRY_VERIFY(coverProvider.cacheBytes() > 0);
+            QTRY_VERIFY(coverProvider.memoryCacheBytes() > 0);
+            QVERIFY(coverCache.cacheSummaryText().contains(QStringLiteral("1 张")));
+            QTRY_VERIFY(colorExtractor.ambientTint().red() > colorExtractor.ambientTint().blue());
+
+            // RAM-only clear frees memory cache while keeping disk files intact
+            coverCache.clearMemoryCache();
+            QCOMPARE(coverProvider.memoryCacheBytes(), qint64(0));
+            QCOMPARE(coverCache.memoryCacheSizeText(), QStringLiteral("0 B"));
+            QVERIFY(coverCache.cachedFileCount() >= 1);
+            QVERIFY(coverProvider.cacheBytes() > 0);
+
+            // Full clear bumps cacheGeneration and refreshes active CoverColorExtractor to new blue art
+            serveBlueCover = true;
+            coverCache.clearCache();
+            QCOMPARE(coverCache.cacheGeneration(), 1);
+            QTRY_VERIFY(colorExtractor.ambientTint().blue() > colorExtractor.ambientTint().red());
+
+            // Clearing without an active refetch drops both disk and memory counts to zero immediately
+            QObject::disconnect(conn);
+            coverCache.clearCache();
+            QCOMPARE(coverCache.cacheGeneration(), 2);
+            QCOMPARE(coverCache.cachedFileCount(), 0);
+            QCOMPARE(coverProvider.cacheBytes(), qint64(0));
+            QCOMPARE(coverProvider.memoryCacheBytes(), qint64(0));
+        }
+
+        // 3. LibraryController cacheSummaryText and clearCatalogCache reload while staying connected
+        {
+            LibraryController library(&client, &settings);
+            QCOMPARE(library.cacheSummaryText(), QStringLiteral("暂无缓存"));
+
+            library.connectToServer(baseUrl, QStringLiteral("alice"), QStringLiteral("secret"));
+            QTRY_VERIFY(library.connected());
+            QTRY_VERIFY(library.frequentAlbums()->count() == 1 && library.playlists()->count() == 1
+                        && library.randomSongs()->count() == 1);
+            QCOMPARE(library.frequentAlbums()->items().first().name, QStringLiteral("Album V1"));
+            QCOMPARE(library.playlists()->items().first().name, QStringLiteral("Playlist V1"));
+            QVERIFY(library.cacheSummaryText().contains(QStringLiteral("1 专辑")));
+            QVERIFY(library.cacheSummaryText().contains(QStringLiteral("1 歌曲")));
+            QVERIFY(library.cacheSummaryText().contains(QStringLiteral("1 歌单")));
+
+            catalogVersion = 2;
+            library.clearCatalogCache();
+            QVERIFY(library.connected());
+            QTRY_VERIFY(library.frequentAlbums()->count() == 1
+                        && library.frequentAlbums()->items().first().name == QStringLiteral("Album V2"));
+            QTRY_VERIFY(library.playlists()->count() == 1
+                        && library.playlists()->items().first().name == QStringLiteral("Playlist V2"));
+        }
 }
 
 QTEST_MAIN(SonaCoreTests)

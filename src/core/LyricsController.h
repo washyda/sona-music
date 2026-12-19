@@ -25,6 +25,10 @@ class LyricsController : public QObject {
     Q_PROPERTY(int activeIndex READ activeIndex NOTIFY activeIndexChanged)
     Q_PROPERTY(bool interludeActive READ interludeActive NOTIFY interludeActiveChanged)
     Q_PROPERTY(bool introActive READ introActive NOTIFY interludeActiveChanged)
+    Q_PROPERTY(int cachedTrackCount READ cachedTrackCount NOTIFY cacheChanged)
+    Q_PROPERTY(qint64 cacheBytes READ cacheBytes NOTIFY cacheChanged)
+    Q_PROPERTY(QString cacheSizeText READ cacheSizeText NOTIFY cacheChanged)
+    Q_PROPERTY(QString cacheSummaryText READ cacheSummaryText NOTIFY cacheChanged)
 
 public:
     explicit LyricsController(SubsonicClient* client, QObject* parent = nullptr);
@@ -37,11 +41,17 @@ public:
     int activeIndex() const { return m_activeIndex; }
     bool interludeActive() const { return m_interludeActive; }
     bool introActive() const { return m_introActive; }
+    int cachedTrackCount() const { return m_lyricsCache.size(); }
+    qint64 cacheBytes() const;
+    QString cacheSizeText() const;
+    QString cacheSummaryText() const;
 
     void loadForTrack(const QString& songId, const QString& artist, const QString& title);
     void prefetchForTrack(const QString& songId, const QString& artist, const QString& title);
     void clear();
-    void clearCache();
+    Q_INVOKABLE void clearCache();
+    Q_INVOKABLE void clearCacheAndReload();
+    Q_INVOKABLE void reloadCurrentLyrics();
     void updatePosition(qint64 positionMs);
 
     static QVector<LyricLineItem> parseStructuredLyrics(const QJsonObject& payload, bool* outSynced);
@@ -52,6 +62,7 @@ signals:
     void stateChanged();
     void activeIndexChanged();
     void interludeActiveChanged();
+    void cacheChanged();
 
 private:
     struct CachedLyrics {
@@ -60,20 +71,22 @@ private:
         bool hasWordTiming = false;
     };
 
+    void startLoadForTrack(const QString& songId, const QString& artist, const QString& title, qint64 initialPositionMs);
     void storeLyricsCache(const QString& songId, const QVector<LyricLineItem>& lines, bool synced, bool hasWordTiming);
     void applyLoadedLyrics(QVector<LyricLineItem> lines, bool synced, bool hasWordTiming);
     void fetchLyricsFromServer(
         const QString& songId,
         const QString& artist,
         const QString& title,
-        std::function<bool()> shouldContinueFallback,
+        std::function<bool()> isCurrent,
         std::function<void(QVector<LyricLineItem>, bool, bool)> onDone);
     void finishPrefetch(const QString& songId, QVector<LyricLineItem> lines, bool synced, bool hasWordTiming);
-    static bool detectWordTiming(const QVector<LyricLineItem>& lines);
 
     QPointer<SubsonicClient> m_client;
     LyricsListModel m_model;
     QString m_currentSongId;
+    QString m_currentArtist;
+    QString m_currentTitle;
     quint64 m_generation = 0;
     quint64 m_cacheGeneration = 0;
 

@@ -15,6 +15,7 @@
 namespace {
 constexpr int kPlaybackStateSaveDebounceMs = 500;
 constexpr qint64 kPositionCheckpointIntervalMs = 15000;
+constexpr int kPositionSyncWatchdogMs = 400;
 
 bool willServerTranscode(const TrackItem& track, const QString& format, int maxBitRate) {
     // Must stay aligned with SubsonicClient::buildStreamUrl(), which only requests transcoding for "mp3".
@@ -80,6 +81,10 @@ PlayerController::PlayerController(
     m_seekSettleTimer.setSingleShot(true);
     connect(&m_seekSettleTimer, &QTimer::timeout, this, &PlayerController::handleSeekSettleTimeout);
 
+    m_positionSyncTimer.setSingleShot(false);
+    m_positionSyncTimer.setInterval(kPositionSyncWatchdogMs);
+    connect(&m_positionSyncTimer, &QTimer::timeout, this, [this]() { syncPositionFromPlayer(false); });
+
     m_saveStateTimer.setSingleShot(true);
     m_saveStateTimer.setInterval(kPlaybackStateSaveDebounceMs);
     connect(&m_saveStateTimer, &QTimer::timeout, this, [this]() { persistPlaybackState(false); });
@@ -88,7 +93,8 @@ PlayerController::PlayerController(
     }
 
     connect(&m_player, &QMediaPlayer::playbackStateChanged, this, [this]() {
-        if (!playing()) {
+        const auto state = m_player.playbackState();
+        if (state != QMediaPlayer::PlayingState) {
             m_lastListenSamplePosMs = -1;
             if (!m_restartingForSeek && hasTrack() && m_hasActiveStream
                 && m_lastCheckpointAttemptPosMs != m_positionMs
@@ -96,8 +102,23 @@ PlayerController::PlayerController(
                 schedulePlaybackStateSave(false);
             }
         }
+        updatePositionSyncTimer();
         if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
             return;
+        }
+        if (state == QMediaPlayer::StoppedState
+            && m_desiredPlaying
+            && !m_pendingErrorText.isEmpty()
+            && m_player.mediaStatus() != QMediaPlayer::EndOfMedia
+            && m_player.mediaStatus() != QMediaPlayer::LoadingMedia) {
+            const QString errText = m_pendingErrorText;
+            clearStreamLifecycle(false);
+            m_errorText = errText;
+            emit playbackStateChanged();
+            return;
+        }
+        if (state == QMediaPlayer::PlayingState) {
+            syncPositionFromPlayer(false);
         }
         emit playbackStateChanged();
     });
@@ -108,54 +129,7 @@ PlayerController::PlayerController(
         handleMediaStatusChanged(status);
     });
     connect(&m_player, &QMediaPlayer::positionChanged, this, [this](qint64 pos) {
-        if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
-            return;
-        }
-        if (m_awaitingMediaLoad && (m_deferredSeekMs > 0 || (m_pendingSeekTargetMs < 0 && pos > 1500))) {
-            // Hold deferred resume target and drop stale tail positions queued from the prior stream.
-            return;
-        }
-        qint64 effectivePos = m_streamOffsetMs + std::max<qint64>(0, pos);
-        const qint64 totalDur = durationMs();
-        if (totalDur > 0) {
-            effectivePos = std::min(effectivePos, totalDur);
-        }
-        if (!stabilizeSeekPosition(&effectivePos)) {
-            return;
-        }
-        m_positionMs = effectivePos;
-        if (m_lyrics) {
-            m_lyrics->updatePosition(effectivePos);
-        }
-        if (playing()) {
-            if (m_lastListenSamplePosMs >= 0) {
-                const qint64 delta = effectivePos - m_lastListenSamplePosMs;
-                if (delta > 0 && delta <= 2500) {
-                    m_listenedMs += delta;
-                }
-            }
-            m_lastListenSamplePosMs = effectivePos;
-            maybeSubmitScrobble();
-            maybePrefetchNextTrack(effectivePos);
-            const qint64 refPos = (m_lastCheckpointAttemptPosMs >= 0)
-                ? m_lastCheckpointAttemptPosMs
-                : m_lastPersistedPositionMs;
-            if (refPos < 0 || std::abs(effectivePos - refPos) >= kPositionCheckpointIntervalMs) {
-                schedulePlaybackStateSave(false);
-            }
-        } else {
-            m_lastListenSamplePosMs = -1;
-        }
-
-        if (m_lastEmittedProgressMs < 0 || std::abs(effectivePos - m_lastEmittedProgressMs) >= 100) {
-            m_lastEmittedProgressMs = effectivePos;
-            emit progressChanged();
-        }
-        const qint64 sec = effectivePos / 1000;
-        if (sec != m_lastEmittedSecond) {
-            m_lastEmittedSecond = sec;
-            emit clockTextChanged();
-        }
+        handlePlayerPositionChanged(pos, false);
     });
     connect(&m_player, &QMediaPlayer::durationChanged, this, [this](qint64 dur) {
         if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
@@ -169,15 +143,8 @@ PlayerController::PlayerController(
             emit clockTextChanged();
         }
     });
-    connect(&m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& err) {
-        if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
-            return;
-        }
-        clearStreamLifecycle(false);
-        m_errorText = err.isEmpty()
-            ? QStringLiteral("音频解码或流媒体读取失败")
-            : SubsonicClient::sanitizeUrlSecrets(err);
-        emit playbackStateChanged();
+    connect(&m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error error, const QString& err) {
+        handlePlayerError(error, err);
     });
 }
 
@@ -185,6 +152,7 @@ PlayerController::~PlayerController() {
     flushPlaybackState();
     m_restartingForSeek = true;
     m_audioRouteTimer.stop();
+    m_positionSyncTimer.stop();
     m_mediaDevices.disconnect(this);
     m_seekSettleTimer.stop();
     m_saveStateTimer.stop();
@@ -209,35 +177,73 @@ void PlayerController::scheduleAudioOutputSync() {
 
 void PlayerController::syncDefaultAudioOutput(bool allowResume) {
     m_audioRouteTimer.stop();
-    const QAudioDevice nextDefault = QMediaDevices::defaultAudioOutput();
+    applyAudioOutputDevice(QMediaDevices::defaultAudioOutput(), allowResume);
+}
+
+void PlayerController::applyAudioOutputDevice(const QAudioDevice& nextDefault, bool allowResume) {
     if (nextDefault.isNull()) {
         return;
     }
     const QByteArray nextId = nextDefault.id();
     const QAudioFormat nextFormat = nextDefault.preferredFormat();
-    if (m_audioOutput
-        && nextId == m_activeAudioDeviceId
-        && nextId == m_audioOutput->device().id()
-        && nextFormat == m_activeAudioFormat) {
+    const bool hasCurrentOutput = (m_audioOutput != nullptr);
+    const QByteArray currentId = hasCurrentOutput ? m_audioOutput->device().id() : QByteArray();
+    const bool sameDevice = hasCurrentOutput && nextId == m_activeAudioDeviceId && nextId == currentId;
+    const bool sameFormat = (nextFormat == m_activeAudioFormat);
+    if (sameDevice && sameFormat && !m_audioFormatStale) {
         return;
     }
 
+    const bool streamIdle = !m_hasActiveStream || m_player.playbackState() == QMediaPlayer::StoppedState;
     const bool shouldResume = allowResume && m_hasActiveStream && !m_endedAtTail && m_desiredPlaying;
-    auto nextOutput = std::make_unique<QAudioOutput>(nextDefault);
-    nextOutput->setMuted(m_muted);
-    nextOutput->setVolume(m_muted ? 0.0f : static_cast<float>(volume()));
 
-    m_activeAudioDeviceId = nextOutput->device().id();
-    m_activeAudioFormat = nextOutput->device().preferredFormat();
+    if (!hasCurrentOutput) {
+        m_audioOutput = std::make_unique<QAudioOutput>(nextDefault);
+        applyAudioOutputVolume();
+        m_player.setAudioOutput(m_audioOutput.get());
+        m_activeAudioDeviceId = m_audioOutput->device().id();
+        m_activeAudioFormat = nextFormat;
+        m_audioFormatStale = false;
+    } else if (nextId != currentId) {
+        // Update the active QAudioOutput's device in-place instead of replacing QAudioOutput via
+        // QMediaPlayer::setAudioOutput(). Replacing QAudioOutput makes Qt 6 detach (nullptr) and
+        // reattach the audio sink, tearing down FFmpeg's AudioRenderer + Demuxer and issuing a
+        // demuxer seek that fails with ResourceError on chunked / non-Range HTTP streams while
+        // playback keeps running.
+        m_audioOutput->setDevice(nextDefault);
+        applyAudioOutputVolume();
+        m_activeAudioDeviceId = m_audioOutput->device().id();
+        m_activeAudioFormat = nextFormat;
+        m_audioFormatStale = false;
+    } else if (streamIdle) {
+        // Same device ID with a changed preferredFormat (e.g. Bluetooth A2DP/HFP profile switch):
+        // QAudioDevice::operator== ignores preferredFormat(), so setDevice() would be a no-op.
+        // Recreate QAudioOutput only while stopped/idle so no active demuxer is disturbed.
+        auto nextOutput = std::make_unique<QAudioOutput>(nextDefault);
+        nextOutput->setMuted(m_muted);
+        nextOutput->setVolume(m_muted ? 0.0f : static_cast<float>(volume()));
 
-    auto previousOutput = std::move(m_audioOutput);
-    m_audioOutput = std::move(nextOutput);
-    m_player.setAudioOutput(m_audioOutput.get());
-    previousOutput.reset();
+        auto previousOutput = std::move(m_audioOutput);
+        m_audioOutput = std::move(nextOutput);
+        m_player.setAudioOutput(m_audioOutput.get());
+        previousOutput.reset();
+
+        m_activeAudioDeviceId = m_audioOutput->device().id();
+        m_activeAudioFormat = nextFormat;
+        m_audioFormatStale = false;
+    } else {
+        // Same device ID while actively playing/paused: defer recreation until the next stopped
+        // transition so active playback and progress updates are never disrupted.
+        m_activeAudioDeviceId = currentId;
+        m_activeAudioFormat = nextFormat;
+        m_audioFormatStale = true;
+        return;
+    }
 
     if (shouldResume && m_player.playbackState() != QMediaPlayer::PlayingState) {
         m_player.play();
     }
+    updatePositionSyncTimer();
 }
 
 QString PlayerController::currentTrackId() const {
@@ -395,6 +401,7 @@ void PlayerController::applyFetchedQueue(quint64 gen, QVector<TrackItem> tracks,
 }
 
 void PlayerController::stopPlayerQuietly(bool clearSource) {
+    m_positionSyncTimer.stop();
     m_restartingForSeek = true;
     m_player.stop();
     if (clearSource) {
@@ -405,11 +412,13 @@ void PlayerController::stopPlayerQuietly(bool clearSource) {
 
 void PlayerController::clearStreamLifecycle(bool resetOffsetAndDeferred) {
     m_seekSettleTimer.stop();
+    m_positionSyncTimer.stop();
     m_hasActiveStream = false;
     m_awaitingMediaLoad = false;
     m_desiredPlaying = false;
     m_pendingSeekTargetMs = -1;
     m_pendingSeekFromMs = -1;
+    m_pendingErrorText.clear();
     if (resetOffsetAndDeferred) {
         m_streamOffsetMs = 0;
         m_deferredSeekMs = -1;
@@ -442,6 +451,7 @@ void PlayerController::resetTrackPositionState(qint64 posMs) {
     m_lastEmittedProgressMs = posMs;
     m_lastEmittedSecond = posMs / 1000;
     m_errorText.clear();
+    m_pendingErrorText.clear();
     m_scrobbleSubmitted = false;
     m_nowPlayingReported = false;
     m_listenedMs = 0;
@@ -558,6 +568,7 @@ void PlayerController::startStreamForCurrent() {
     }
     m_endedAtTail = false;
     m_errorText.clear();
+    m_pendingErrorText.clear();
     const QUrl url = m_client->buildStreamUrl(track.id, m_activeFormat, m_activeMaxBitRate, initialOffsetSec);
     if (url.isEmpty()) {
         clearStreamLifecycle(true);
@@ -599,6 +610,7 @@ void PlayerController::startStreamForCurrent() {
     }
     m_lastListenSamplePosMs = initialPosMs;
     m_player.play();
+    updatePositionSyncTimer();
     emit playbackStateChanged();
 
     if (!m_nowPlayingReported) {
@@ -717,14 +729,16 @@ void PlayerController::togglePlayPause() {
         startStreamForCurrent();
         return;
     }
-    if (m_desiredPlaying && (playing() || buffering())) {
+    if (playing() || (m_desiredPlaying && buffering())) {
         m_desiredPlaying = false;
         m_seekSettleTimer.stop();
         m_player.pause();
+        updatePositionSyncTimer();
         flushPlaybackState();
     } else {
         syncDefaultAudioOutput(false);
         m_desiredPlaying = true;
+        m_pendingErrorText.clear();
         if (!m_errorText.isEmpty()) {
             m_errorText.clear();
             emit playbackStateChanged();
@@ -734,6 +748,7 @@ void PlayerController::togglePlayPause() {
             m_seekSettleTimer.start(m_transcodingStream ? 3000 : 800);
         }
         m_player.play();
+        updatePositionSyncTimer();
     }
 }
 
@@ -850,6 +865,7 @@ void PlayerController::seekMs(qint64 ms) {
     m_lastListenSamplePosMs = clamped;
     m_lastCheckpointAttemptPosMs = -1;
     m_errorText.clear();
+    m_pendingErrorText.clear();
 
     if (m_endedAtTail || !m_hasActiveStream) {
         // Keep stopped-stream lifecycle flags honest; apply the requested offset when playback restarts.
@@ -901,9 +917,18 @@ void PlayerController::seekMs(qint64 ms) {
 
         m_player.setSource(url);
         m_restartingForSeek = false;
+        const auto immediateStatus = m_player.mediaStatus();
+        if (immediateStatus == QMediaPlayer::LoadedMedia || immediateStatus == QMediaPlayer::BufferedMedia) {
+            m_awaitingMediaLoad = false;
+        } else if (immediateStatus == QMediaPlayer::InvalidMedia) {
+            clearStreamLifecycle(true);
+            emit playbackStateChanged();
+            return;
+        }
         if (shouldPlay) {
             m_player.play();
         }
+        updatePositionSyncTimer();
         if (m_lyrics) {
             m_lyrics->updatePosition(m_positionMs);
         }
@@ -1136,7 +1161,7 @@ void PlayerController::resetForDisconnect() {
     m_mediaDurationMs = 0;
     m_similarSongsForTrackId.clear();
     m_prefetchedForTrackId.clear();
-    m_shuffleOrder.clear();
+    m_shuffleOrder = QVector<int>();
     m_shuffleCursor = -1;
     if (m_lyrics) {
         m_lyrics->clear();
@@ -1151,13 +1176,166 @@ void PlayerController::resetForDisconnect() {
     emit playbackStateChanged();
 }
 
+void PlayerController::handlePlayerPositionChanged(qint64 pos, bool forceEmit) {
+    if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
+        return;
+    }
+    if (m_awaitingMediaLoad) {
+        const auto status = m_player.mediaStatus();
+        if (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) {
+            m_awaitingMediaLoad = false;
+            applyDeferredSeekIfNeeded();
+        } else if (m_deferredSeekMs > 0 || (m_pendingSeekTargetMs < 0 && pos > 1500)) {
+            // Hold deferred resume target and drop stale tail positions queued from the prior stream.
+            return;
+        }
+    }
+    qint64 effectivePos = m_streamOffsetMs + std::max<qint64>(0, pos);
+    const qint64 totalDur = durationMs();
+    if (totalDur > 0) {
+        effectivePos = std::min(effectivePos, totalDur);
+    }
+    if (!forceEmit && !stabilizeSeekPosition(&effectivePos)) {
+        return;
+    }
+    if (!m_pendingErrorText.isEmpty() && playing() && std::abs(effectivePos - m_positionMs) >= 50) {
+        m_pendingErrorText.clear();
+    }
+    m_positionMs = effectivePos;
+    if (m_lyrics) {
+        m_lyrics->updatePosition(effectivePos);
+    }
+    if (playing()) {
+        if (m_lastListenSamplePosMs >= 0) {
+            const qint64 delta = effectivePos - m_lastListenSamplePosMs;
+            if (delta > 0 && delta <= 2500) {
+                m_listenedMs += delta;
+            }
+        }
+        m_lastListenSamplePosMs = effectivePos;
+        maybeSubmitScrobble();
+        maybePrefetchNextTrack(effectivePos);
+        const qint64 refPos = (m_lastCheckpointAttemptPosMs >= 0)
+            ? m_lastCheckpointAttemptPosMs
+            : m_lastPersistedPositionMs;
+        if (refPos < 0 || std::abs(effectivePos - refPos) >= kPositionCheckpointIntervalMs) {
+            schedulePlaybackStateSave(false);
+        }
+    } else {
+        m_lastListenSamplePosMs = -1;
+    }
+
+    if (forceEmit || m_lastEmittedProgressMs < 0 || std::abs(effectivePos - m_lastEmittedProgressMs) >= 100) {
+        m_lastEmittedProgressMs = effectivePos;
+        emit progressChanged();
+    }
+    const qint64 sec = effectivePos / 1000;
+    if (forceEmit || sec != m_lastEmittedSecond) {
+        m_lastEmittedSecond = sec;
+        emit clockTextChanged();
+    }
+}
+
+void PlayerController::handlePlayerError(QMediaPlayer::Error, const QString& err) {
+    if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
+        return;
+    }
+    const QString cleanErr = err.isEmpty()
+        ? QStringLiteral("音频解码或流媒体读取失败")
+        : SubsonicClient::sanitizeUrlSecrets(err);
+
+    const auto state = m_player.playbackState();
+    const auto status = m_player.mediaStatus();
+    const bool mediaValid = (status == QMediaPlayer::LoadedMedia
+        || status == QMediaPlayer::BufferingMedia
+        || status == QMediaPlayer::BufferedMedia);
+    const bool stillActive = mediaValid
+        && (state == QMediaPlayer::PlayingState
+            || state == QMediaPlayer::PausedState
+            || (m_desiredPlaying && m_pendingSeekTargetMs >= 0));
+    if (stillActive) {
+        // Non-fatal backend error (e.g. FFmpeg failed to seek on a chunked / non-Range HTTP stream)
+        // while playback remains active: release any pending load/seek gate and resync position
+        // instead of clearing m_hasActiveStream and freezing UI progress while audio keeps playing.
+        m_pendingErrorText = cleanErr;
+        m_awaitingMediaLoad = false;
+        m_deferredSeekMs = -1;
+        m_pendingSeekTargetMs = -1;
+        m_pendingSeekFromMs = -1;
+        m_seekSettleTimer.stop();
+        syncPositionFromPlayer(true);
+        updatePositionSyncTimer();
+        return;
+    }
+
+    clearStreamLifecycle(false);
+    m_errorText = cleanErr;
+    emit playbackStateChanged();
+}
+
+void PlayerController::syncPositionFromPlayer(bool forceEmit) {
+    if (m_restartingForSeek || !hasTrack() || !m_hasActiveStream) {
+        return;
+    }
+    const auto status = m_player.mediaStatus();
+    if (m_awaitingMediaLoad) {
+        if (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) {
+            m_awaitingMediaLoad = false;
+            applyDeferredSeekIfNeeded();
+        } else {
+            return;
+        }
+    }
+    if (!forceEmit && m_pendingSeekTargetMs >= 0) {
+        return;
+    }
+    const qint64 rawPos = m_player.position();
+    qint64 expectedPos = m_streamOffsetMs + std::max<qint64>(0, rawPos);
+    const qint64 totalDur = durationMs();
+    if (totalDur > 0) {
+        expectedPos = std::min(expectedPos, totalDur);
+    }
+    if (!forceEmit
+        && std::abs(expectedPos - m_positionMs) < 100
+        && m_lastEmittedProgressMs >= 0
+        && (expectedPos / 1000) == m_lastEmittedSecond) {
+        return;
+    }
+    handlePlayerPositionChanged(rawPos, forceEmit);
+}
+
+void PlayerController::updatePositionSyncTimer() {
+    if (playing() && hasTrack() && m_hasActiveStream) {
+        if (!m_positionSyncTimer.isActive()) {
+            m_positionSyncTimer.start();
+        }
+    } else if (m_positionSyncTimer.isActive()) {
+        m_positionSyncTimer.stop();
+    }
+}
+
 void PlayerController::handleMediaStatusChanged(QMediaPlayer::MediaStatus status) {
     if (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) {
         m_awaitingMediaLoad = false;
+        if (status == QMediaPlayer::BufferedMedia) {
+            m_pendingErrorText.clear();
+        }
         applyDeferredSeekIfNeeded();
     } else if (status == QMediaPlayer::InvalidMedia) {
+        QString errText = m_errorText;
+        if (errText.isEmpty()) {
+            if (!m_pendingErrorText.isEmpty()) {
+                errText = m_pendingErrorText;
+            } else if (!m_player.errorString().isEmpty()) {
+                errText = SubsonicClient::sanitizeUrlSecrets(m_player.errorString());
+            }
+        }
         clearStreamLifecycle(false);
+        if (!errText.isEmpty()) {
+            m_errorText = errText;
+        }
     }
+    updatePositionSyncTimer();
     emit playbackStateChanged();
     if (status == QMediaPlayer::EndOfMedia) {
         if (m_awaitingMediaLoad) {

@@ -509,26 +509,26 @@ Flickable {
                 }
             }
 
-            Column {
-                id: randomSongsColumn
+            // Keep all random tracks in the queue, but instantiate only the 12-row preview.
+            ListView {
+                id: randomSongsList
                 width: parent.width
+                height: Math.max(0, Math.min(count, 12) * (56 + spacing) - spacing)
+                interactive: false
+                keyNavigationEnabled: false
+                clip: true
+                cacheBuffer: 0
                 spacing: 4
+                model: libraryController.randomSongs
 
-                Repeater {
-                    model: libraryController.randomSongs
+                delegate: TrackRow {
+                    id: randomRow
+                    width: randomSongsList.width
 
-                    delegate: TrackRow {
-                        id: randomRow
-                        width: randomSongsColumn.width
-                        height: randomRow.index < 12 ? 56 : 0
-                        visible: randomRow.index < 12
-                        showCover: randomRow.index < 12
-
-                        onPlayRequested: playerController.playFromModel(libraryController.randomSongs, randomRow.index)
-                        onStarRequested: libraryController.toggleStarSong(randomRow.trackId)
-                        onAlbumClicked: if (randomRow.albumId) root.openAlbumRequested(randomRow.albumId)
-                        onArtistClicked: if (randomRow.artistId) root.openArtistRequested(randomRow.artistId)
-                    }
+                    onPlayRequested: playerController.playFromModel(libraryController.randomSongs, randomRow.index)
+                    onStarRequested: libraryController.toggleStarSong(randomRow.trackId)
+                    onAlbumClicked: if (randomRow.albumId) root.openAlbumRequested(randomRow.albumId)
+                    onArtistClicked: if (randomRow.artistId) root.openArtistRequested(randomRow.artistId)
                 }
             }
         }

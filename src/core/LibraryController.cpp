@@ -43,6 +43,54 @@ void LibraryController::setSongStarLookup(std::function<std::optional<bool>(cons
     m_songStarLookup = std::move(lookup);
 }
 
+QString LibraryController::cacheSummaryText() const {
+    QSet<QString> albumIds;
+    for (const AlbumListModel* model : {&m_libraryAlbums, &m_frequentAlbums, &m_newestAlbums, &m_randomAlbums, &m_starredAlbums}) {
+        for (const auto& item : model->items()) {
+            if (!item.id.isEmpty()) {
+                albumIds.insert(item.id);
+            }
+        }
+    }
+    QSet<QString> songIds;
+    for (const TrackListModel* model : {&m_allSongs, &m_randomSongs, &m_starredSongs}) {
+        for (const auto& item : model->items()) {
+            if (!item.id.isEmpty()) {
+                songIds.insert(item.id);
+            }
+        }
+    }
+    QSet<QString> artistIds;
+    for (const ArtistListModel* model : {&m_artists, &m_starredArtists}) {
+        for (const auto& item : model->items()) {
+            if (!item.id.isEmpty()) {
+                artistIds.insert(item.id);
+            }
+        }
+    }
+
+    QStringList parts;
+    if (!albumIds.isEmpty()) {
+        parts << QStringLiteral("%1 专辑").arg(albumIds.size());
+    }
+    if (!songIds.isEmpty()) {
+        parts << QStringLiteral("%1 歌曲").arg(songIds.size());
+    }
+    if (!artistIds.isEmpty()) {
+        parts << QStringLiteral("%1 艺术家").arg(artistIds.size());
+    }
+    if (m_playlists.count() > 0) {
+        parts << QStringLiteral("%1 歌单").arg(m_playlists.count());
+    }
+    if (m_genres.count() > 0) {
+        parts << QStringLiteral("%1 流派").arg(m_genres.count());
+    }
+    if (parts.isEmpty()) {
+        return QStringLiteral("暂无缓存");
+    }
+    return QStringLiteral("已缓存 ") + parts.join(QStringLiteral(" · "));
+}
+
 void LibraryController::clearConnectError() {
     if (m_connectError.isEmpty()) {
         return;
@@ -134,6 +182,7 @@ void LibraryController::connectToServer(const QString& serverUrl, const QString&
 
 void LibraryController::clearSessionState(bool clearClientCredentials) {
     ++m_sessionGeneration;
+    ++m_catalogGeneration;
     ++m_albumBrowseGeneration;
     ++m_detailGeneration;
     ++m_searchGeneration;
@@ -220,6 +269,83 @@ void LibraryController::clearSessionState(bool clearClientCredentials) {
     emit starredStateChanged();
     emit detailChanged();
     emit searchChanged();
+    emit catalogCacheChanged();
+}
+
+void LibraryController::clearCatalogCache() {
+    if (!m_connected) {
+        return;
+    }
+    ++m_catalogGeneration;
+    ++m_albumBrowseGeneration;
+    ++m_detailGeneration;
+    ++m_searchGeneration;
+    ++m_homeGeneration;
+    ++m_randomSongsGeneration;
+    ++m_starredGeneration;
+    m_searchTimer.stop();
+
+    m_frequentAlbums.clear();
+    m_newestAlbums.clear();
+    m_randomAlbums.clear();
+    m_randomSongs.clear();
+    m_starredAlbums.clear();
+    m_starredSongs.clear();
+    m_starredArtists.clear();
+    m_libraryAlbums.clear();
+    m_artists.clear();
+    m_allSongs.clear();
+    m_playlists.clear();
+    m_genres.clear();
+    m_detailTracks.clear();
+    m_detailAlbums.clear();
+    m_searchArtists.clear();
+    m_searchAlbums.clear();
+    m_searchSongs.clear();
+
+    m_libraryAlbumsLoaded = false;
+    m_artistsLoaded = false;
+    m_artistsLoading = false;
+    m_artistsError.clear();
+    m_songsLoaded = false;
+    m_genresLoaded = false;
+    m_genresLoading = false;
+    m_genresError.clear();
+    m_starredLoaded = false;
+    m_starredLoading = false;
+    m_starredError.clear();
+    m_playlistsLoaded = false;
+    m_playlistsLoading = false;
+    m_playlistsError.clear();
+    m_albumOffset = 0;
+    m_loadingMoreAlbums = false;
+    m_hasMoreAlbums = true;
+    m_albumsError.clear();
+    m_songOffset = 0;
+    m_loadingMoreSongs = false;
+    m_hasMoreSongs = true;
+    m_songsError.clear();
+
+    m_searching = false;
+    m_searchPending = false;
+    m_searchError.clear();
+
+    emit albumBrowseChanged();
+    emit artistsStateChanged();
+    emit songsBrowseChanged();
+    emit playlistsStateChanged();
+    emit genresStateChanged();
+    emit starredStateChanged();
+    emit searchChanged();
+    emit catalogCacheChanged();
+
+    loadInitialCatalog();
+    if (!m_detailId.isEmpty()) {
+        retryDetail();
+    }
+    if (!m_searchQuery.trimmed().isEmpty()) {
+        executeSearch();
+    }
 }
 
 void LibraryController::disconnect() {
@@ -250,16 +376,19 @@ void LibraryController::refreshHome() {
     m_client->getAlbumList2(QStringLiteral("frequent"), kHomeShelfSize, 0, {}, [self, sessionGen, homeGen](QVector<AlbumItem> items, const QString& err) {
         if (self && sessionGen == self->m_sessionGeneration && homeGen == self->m_homeGeneration && err.isEmpty()) {
             self->m_frequentAlbums.setItems(std::move(items));
+            emit self->catalogCacheChanged();
         }
     });
     m_client->getAlbumList2(QStringLiteral("newest"), kHomeShelfSize, 0, {}, [self, sessionGen, homeGen](QVector<AlbumItem> items, const QString& err) {
         if (self && sessionGen == self->m_sessionGeneration && homeGen == self->m_homeGeneration && err.isEmpty()) {
             self->m_newestAlbums.setItems(std::move(items));
+            emit self->catalogCacheChanged();
         }
     });
     m_client->getAlbumList2(QStringLiteral("random"), kHomeShelfSize, 0, {}, [self, sessionGen, homeGen](QVector<AlbumItem> items, const QString& err) {
         if (self && sessionGen == self->m_sessionGeneration && homeGen == self->m_homeGeneration && err.isEmpty()) {
             self->m_randomAlbums.setItems(std::move(items));
+            emit self->catalogCacheChanged();
         }
     });
     refreshRandomSongs();
@@ -275,6 +404,7 @@ void LibraryController::refreshRandomSongs() {
     m_client->getRandomSongs(20, [self, sessionGen, randGen](QVector<TrackItem> tracks, const QString& err) {
         if (self && sessionGen == self->m_sessionGeneration && randGen == self->m_randomSongsGeneration && err.isEmpty()) {
             self->m_randomSongs.setItems(std::move(tracks));
+            emit self->catalogCacheChanged();
         }
     });
 }
@@ -301,6 +431,7 @@ void LibraryController::loadMoreSongs() {
         return;
     }
     const quint64 gen = m_sessionGeneration;
+    const quint64 catalogGen = m_catalogGeneration;
     m_loadingMoreSongs = true;
     m_songsError.clear();
     emit songsBrowseChanged();
@@ -311,8 +442,8 @@ void LibraryController::loadMoreSongs() {
         0,
         0,
         kSongPageSize,
-        [self, gen](QVector<ArtistItem>, QVector<AlbumItem>, QVector<TrackItem> tracks, const QString& err) {
-            if (!self || gen != self->m_sessionGeneration) {
+        [self, gen, catalogGen](QVector<ArtistItem>, QVector<AlbumItem>, QVector<TrackItem> tracks, const QString& err) {
+            if (!self || gen != self->m_sessionGeneration || catalogGen != self->m_catalogGeneration) {
                 return;
             }
             self->m_loadingMoreSongs = false;
@@ -327,6 +458,7 @@ void LibraryController::loadMoreSongs() {
                 }
                 self->m_songOffset += received;
                 self->m_hasMoreSongs = received >= kSongPageSize;
+                emit self->catalogCacheChanged();
             } else {
                 self->m_songsError = err;
             }
@@ -397,6 +529,7 @@ void LibraryController::refreshStarred() {
         }
         emit self->starredSongsSynced(starredSongIds);
         emit self->starredStateChanged();
+        emit self->catalogCacheChanged();
     });
 }
 
@@ -461,6 +594,7 @@ void LibraryController::reloadLibraryAlbums() {
             self->m_albumOffset = items.size();
             self->m_hasMoreAlbums = items.size() >= kAlbumPageSize;
             self->m_libraryAlbums.setItems(std::move(items));
+            emit self->catalogCacheChanged();
         } else {
             self->m_albumsError = err;
             self->m_hasMoreAlbums = true;
@@ -492,6 +626,7 @@ void LibraryController::loadMoreAlbums() {
             self->m_albumOffset += items.size();
             self->m_hasMoreAlbums = items.size() >= kAlbumPageSize;
             self->m_libraryAlbums.appendItems(std::move(items));
+            emit self->catalogCacheChanged();
         } else {
             self->m_albumsError = err;
         }

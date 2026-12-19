@@ -114,10 +114,8 @@ ApplicationWindow {
     }
 
     function setNowPlayingOpen(open) {
-        nowPlayingHost.dragging = false
         if (open) {
             nowPlayingHost.closing = false
-            nowPlayingHost.dragOffset = 0
         } else if (nowPlayingHost.isShown && nowPlayingHost.height > 0 && nowPlayingHost.y < nowPlayingHost.height - 0.5) {
             nowPlayingHost.closing = true
         } else {
@@ -355,25 +353,19 @@ ApplicationWindow {
         Item {
             id: appShellBody
             readonly property bool obscuredByNowPlaying: win.nowPlayingOpen
-                && !nowPlayingHost.dragging
                 && !npSlideOpenAnim.running
                 && !npSlideCloseAnim.running
                 && nowPlayingHost.y <= 0.5
-            readonly property real dragReveal: nowPlayingHost.dragging
-                ? Math.min(1.0, nowPlayingHost.dragOffset / Math.max(1.0, nowPlayingHost.height * 0.45))
-                : 0.0
             anchors.fill: parent
             visible: !obscuredByNowPlaying
             enabled: !win.nowPlayingOpen
-            scale: win.nowPlayingOpen ? (0.975 + 0.025 * dragReveal) : 1.0
-            opacity: win.nowPlayingOpen ? (0.45 + 0.55 * dragReveal) : 1.0
+            scale: win.nowPlayingOpen ? 0.975 : 1.0
+            opacity: win.nowPlayingOpen ? 0.45 : 1.0
 
             Behavior on scale {
-                enabled: !nowPlayingHost.dragging
                 NumberAnimation { duration: 320; easing.type: Easing.OutCubic }
             }
             Behavior on opacity {
-                enabled: !nowPlayingHost.dragging
                 NumberAnimation { duration: 280; easing.type: Easing.OutQuad }
             }
 
@@ -592,20 +584,13 @@ ApplicationWindow {
         // Slide-up/down Now Playing unified overlay (kept mounted until slide-out finishes)
         Item {
             id: nowPlayingHost
-            property real dragOffset: 0
-            property bool dragging: false
             property bool closing: false
-            readonly property bool isShown: win.nowPlayingOpen || dragging || closing
+            readonly property bool isShown: win.nowPlayingOpen || closing
 
             width: parent.width
             height: parent.height
             state: win.nowPlayingOpen ? "open" : "closed"
             visible: isShown
-
-            Behavior on dragOffset {
-                enabled: !nowPlayingHost.dragging && win.nowPlayingOpen
-                NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
-            }
 
             states: [
                 State {
@@ -619,7 +604,7 @@ ApplicationWindow {
                     name: "open"
                     PropertyChanges {
                         target: nowPlayingHost
-                        y: nowPlayingHost.dragOffset
+                        y: 0
                     }
                 }
             ]
@@ -645,11 +630,10 @@ ApplicationWindow {
                             target: nowPlayingHost
                             property: "y"
                             duration: 340
-                            easing.type: nowPlayingHost.dragOffset > 0 ? Easing.OutCubic : Easing.InOutCubic
+                            easing.type: Easing.InOutCubic
                         }
                         ScriptAction {
                             script: {
-                                nowPlayingHost.dragOffset = 0
                                 nowPlayingHost.closing = false
                             }
                         }
@@ -666,17 +650,6 @@ ApplicationWindow {
                     activeTab: win.nowPlayingInitialTab
                     onTabSelected: function(idx) { win.nowPlayingInitialTab = idx }
                     onCloseRequested: win.setNowPlayingOpen(false)
-                    onPullOffsetChanged: function(offsetY) {
-                        nowPlayingHost.dragging = true
-                        nowPlayingHost.dragOffset = Math.max(0, offsetY)
-                    }
-                    onPullFinished: function(dismiss) {
-                        nowPlayingHost.dragging = false
-                        if (dismiss)
-                            win.setNowPlayingOpen(false)
-                        else
-                            nowPlayingHost.dragOffset = 0
-                    }
                     onOpenAlbumRequested: function(albumId) {
                         win.setNowPlayingOpen(false)
                         win.openAlbum(albumId)
@@ -690,13 +663,13 @@ ApplicationWindow {
         }
     }
 
-    // Persistent top-left Cutefish/macOS-style traffic light controls across all views
+    // Persistent top-left Cutefish-style traffic light controls across all views
     WindowControls {
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.leftMargin: 15
-        anchors.topMargin: 17
-        z: 50
+        // Cutefish centers the hit area in a 36 px title bar with equal top and left insets.
+        anchors.margins: (36 - buttonSize) / 2
+        z: 61 // Give the close button priority over the overlapping corner resize grip.
         windowActive: win.active
         maximized: win.visibility === Window.Maximized || win.visibility === Window.FullScreen
         onCloseClicked: win.close()

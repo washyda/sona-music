@@ -41,6 +41,15 @@ void CoverColorExtractor::reset() {
     });
 }
 
+void CoverColorExtractor::refreshCurrentCover() {
+    if (m_currentCoverId.isEmpty()) {
+        return;
+    }
+    const QString coverId = m_currentCoverId;
+    m_currentCoverId.clear();
+    extractForCover(coverId);
+}
+
 void CoverColorExtractor::extractForCover(const QString& coverArtId) {
     if (coverArtId.isEmpty()) {
         reset();

@@ -136,7 +136,7 @@ Item {
                         color: Theme.accent
                         visible: input.activeFocus
                         SequentialAnimation on opacity {
-                            running: input.activeFocus
+                            running: caretRect.visible && input.activeFocus && root.Window.active
                             loops: Animation.Infinite
                             PropertyAnimation { to: 1.0; duration: 60 }
                             PauseAnimation { duration: 480 }

@@ -30,6 +30,7 @@ public:
     QColor ambientTint() const { return m_ambientTint; }
 
     Q_INVOKABLE void extractForCover(const QString& coverArtId);
+    Q_INVOKABLE void refreshCurrentCover();
     Q_INVOKABLE void reset();
 
 signals:

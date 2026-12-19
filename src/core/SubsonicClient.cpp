@@ -111,12 +111,12 @@ SubsonicClient::SubsonicClient(QObject* parent)
 SubsonicClient::~SubsonicClient() {
     abortAllRequests();
     m_gate->invalidate();
-    m_parsePool.clear();
     m_parsePool.waitForDone();
 }
 
 void SubsonicClient::abortAllRequests() {
     ++m_sessionEpoch;
+    m_parsePool.clear();
     m_pendingCallbacks.clear();
     const auto replies = std::move(m_activeReplies);
     m_activeReplies.clear();
@@ -267,8 +267,9 @@ void SubsonicClient::requestJson(
 
     QNetworkReply* reply = m_nam.get(req);
     m_activeReplies.insert(reply);
-    connect(reply, &QObject::destroyed, this, [this, reply]() {
+    connect(reply, &QObject::destroyed, this, [this, reply, reqId]() {
         m_activeReplies.remove(reply);
+        m_pendingCallbacks.remove(reqId);
     });
     connect(reply, &QNetworkReply::metaDataChanged, reply, [reply]() {
         const QVariant lenVar = reply->header(QNetworkRequest::ContentLengthHeader);
@@ -286,6 +287,9 @@ void SubsonicClient::requestJson(
 
     auto gate = m_gate;
     connect(reply, &QNetworkReply::finished, this, [this, gate, reply, reqId, epoch, endpoint]() {
+        // A completed reply can outlive this client until deferred deletion.
+        // Its callback now belongs to the parser, not the network reply.
+        reply->disconnect(this);
         m_activeReplies.remove(reply);
         reply->deleteLater();
         if (epoch != m_sessionEpoch) {

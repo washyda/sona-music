@@ -167,6 +167,19 @@ void addCachedBytesClamped(std::atomic<qint64>& target, qint64 delta) {
     }
 }
 
+QString formatByteSize(qint64 bytes) {
+    if (bytes <= 0) {
+        return QStringLiteral("0 B");
+    }
+    if (bytes < 1024) {
+        return QStringLiteral("%1 B").arg(bytes);
+    }
+    if (bytes < 1024 * 1024) {
+        return QStringLiteral("%1 KB").arg(static_cast<double>(bytes) / 1024.0, 0, 'f', 1);
+    }
+    return QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
+}
+
 void sweepStaleTrashDirs(const QString& cacheDir) {
     const QFileInfo fi(cacheDir);
     QDir parent(fi.absolutePath());
@@ -217,6 +230,11 @@ public:
         }
 
         auto state = m_state;
+        // Qt Quick retains a response until finished(), including when the
+        // provider drops its queued work during engine shutdown.
+        connect(provider, &QObject::destroyed, this, [state]() {
+            complete(state, {}, {}, true);
+        });
         const CoverImageProvider::RequestId reqId =
             provider->fetchCoverInternal(coverId, size, [state](const QImage& image, const QString& err) {
                 complete(state, image, err, false);
@@ -388,6 +406,7 @@ void CoverImageProvider::setServerNamespace(const QString& serverUrl) {
     }
     runOnOwnerThread([this, nextEpoch]() {
         resetPendingBeforeEpoch(nextEpoch, QStringLiteral("Server changed"));
+        emit cacheStatsChanged();
     });
 }
 
@@ -730,14 +749,9 @@ void CoverImageProvider::enqueueDownloadBatchOnMainThread(
 }
 
 void CoverImageProvider::pumpDownloadQueue() {
-    int activeNetworkCount = 0;
-    for (auto it = m_activeDownloads.cbegin(); it != m_activeDownloads.cend(); ++it) {
-        if (!it->decoding) {
-            ++activeNetworkCount;
-        }
-    }
-
-    while (activeNetworkCount < kMaxConcurrentDownloads && !m_lifoOrder.isEmpty()) {
+    // Keep each slot until decoding finishes. Otherwise fast responses can
+    // queue unbounded compressed buffers behind the two image workers.
+    while (m_activeDownloads.size() < kMaxConcurrentDownloads && !m_lifoOrder.isEmpty()) {
         const QString key = m_lifoOrder.takeLast();
         auto jobIt = m_queuedJobs.find(key);
         if (jobIt == m_queuedJobs.end()) {
@@ -790,7 +804,6 @@ void CoverImageProvider::pumpDownloadQueue() {
         active.token = downloadToken;
         active.decoding = false;
         m_activeDownloads.insert(key, std::move(active));
-        ++activeNetworkCount;
 
         const int bucket = job.bucket;
         const quint64 epoch = job.epoch;
@@ -819,7 +832,6 @@ void CoverImageProvider::pumpDownloadQueue() {
             const QByteArray bytes = reply->readAll();
             it->decoding = true;
             it->reply.clear();
-            pumpDownloadQueue();
 
             const QString path = diskPathFor(key);
             (void)QtConcurrent::run(&m_workerPool, [gate, this, bytes, key, path, bucket, epoch, downloadToken]() {
@@ -833,10 +845,15 @@ void CoverImageProvider::pumpDownloadQueue() {
 
                 if (!img.isNull() && epoch == m_cacheEpoch.load(std::memory_order_acquire)) {
                     storeImage(key, img);
-                    const qint64 prevSize = QFileInfo::exists(path) ? QFileInfo(path).size() : 0;
+                    const QFileInfo prevInfo(path);
+                    const bool existedBefore = prevInfo.exists();
+                    const qint64 prevSize = existedBefore ? prevInfo.size() : 0;
                     if (writeFileAtomically(path, bytes)) {
                         const qint64 delta = bytes.size() - prevSize;
                         addCachedBytesClamped(m_cachedBytes, delta);
+                        if (!existedBefore) {
+                            m_cachedFileCount.fetch_add(1, std::memory_order_release);
+                        }
                         gate->postTo(this, [this]() { emit cacheStatsChanged(); });
                         if (m_bytesWrittenSincePrune.fetch_add(bytes.size(), std::memory_order_relaxed) + bytes.size()
                             >= kPruneTriggerBytes) {
@@ -853,6 +870,7 @@ void CoverImageProvider::pumpDownloadQueue() {
                     }
                     const ActiveDownload done = std::move(it.value());
                     m_activeDownloads.erase(it);
+                    pumpDownloadQueue();
                     if (epoch != m_cacheEpoch.load(std::memory_order_acquire)) {
                         finishSubscribers(done.subscribers, {}, QStringLiteral("Cache invalidated"));
                         return;
@@ -918,6 +936,7 @@ void CoverImageProvider::scheduleDiskPrune() {
     (void)QtConcurrent::run(&m_workerPool, [gate, this, cacheDir, scanEpoch]() {
         sweepStaleTrashDirs(cacheDir);
         qint64 survivingBytes = 0;
+        int survivingFiles = 0;
         QDir dir(cacheDir);
         if (dir.exists()) {
             const QFileInfoList entries = dir.entryInfoList(
@@ -933,14 +952,17 @@ void CoverImageProvider::scheduleDiskPrune() {
                 if (totalBytes > kDiskCacheMaxBytes) {
                     if (!QFile::remove(info.absoluteFilePath()) && QFileInfo::exists(info.absoluteFilePath())) {
                         survivingBytes += sz;
+                        ++survivingFiles;
                     }
                 } else {
                     survivingBytes += sz;
+                    ++survivingFiles;
                 }
             }
         }
         if (scanEpoch == m_cacheEpoch.load(std::memory_order_acquire)) {
             m_cachedBytes.store(survivingBytes, std::memory_order_release);
+            m_cachedFileCount.store(survivingFiles, std::memory_order_release);
             gate->postTo(this, [this]() { emit cacheStatsChanged(); });
         }
         m_pruneScheduled.store(false, std::memory_order_release);
@@ -956,6 +978,7 @@ void CoverImageProvider::refreshCacheStatsAsync() {
     auto gate = m_gate;
     (void)QtConcurrent::run(&m_workerPool, [gate, this, cacheDir, scanEpoch]() {
         qint64 total = 0;
+        int fileCount = 0;
         QDirIterator it(cacheDir, QStringList{QStringLiteral("*.img")}, QDir::Files);
         while (it.hasNext()) {
             if (!gate->isAlive() || scanEpoch != m_cacheEpoch.load(std::memory_order_acquire)) {
@@ -964,9 +987,11 @@ void CoverImageProvider::refreshCacheStatsAsync() {
             }
             it.next();
             total += it.fileInfo().size();
+            ++fileCount;
         }
         if (scanEpoch == m_cacheEpoch.load(std::memory_order_acquire)) {
             m_cachedBytes.store(total, std::memory_order_release);
+            m_cachedFileCount.store(fileCount, std::memory_order_release);
             gate->postTo(this, [this]() { emit cacheStatsChanged(); });
         }
         m_statsScanScheduled.store(false, std::memory_order_release);
@@ -981,6 +1006,7 @@ void CoverImageProvider::trimMemoryCache() {
 #ifdef __GLIBC__
     malloc_trim(0);
 #endif
+    runOnOwnerThread([this]() { emit cacheStatsChanged(); });
 }
 
 QString CoverImageProvider::diskPathFor(const QString& key) const {
@@ -1013,6 +1039,7 @@ void CoverImageProvider::clearCache() {
         }
     }
     m_cachedBytes.store(0, std::memory_order_release);
+    m_cachedFileCount.store(0, std::memory_order_release);
     emit cacheStatsChanged();
 
     runOnOwnerThread([this, nextEpoch]() {
@@ -1027,6 +1054,7 @@ void CoverImageProvider::clearCache() {
             return;
         }
         qint64 remaining = 0;
+        int remainingFiles = 0;
         QDir dir(cacheDir);
         if (dir.exists()) {
             const QFileInfoList entries = dir.entryInfoList(QStringList{QStringLiteral("*.img")}, QDir::Files);
@@ -1036,11 +1064,13 @@ void CoverImageProvider::clearCache() {
                 }
                 if (!QFile::remove(info.absoluteFilePath()) && QFileInfo::exists(info.absoluteFilePath())) {
                     remaining += info.size();
+                    ++remainingFiles;
                 }
             }
         }
         if (nextEpoch == m_cacheEpoch.load(std::memory_order_acquire)) {
             m_cachedBytes.store(remaining, std::memory_order_release);
+            m_cachedFileCount.store(remainingFiles, std::memory_order_release);
             gate->postTo(this, [this]() { emit cacheStatsChanged(); });
         }
     });
@@ -1048,6 +1078,15 @@ void CoverImageProvider::clearCache() {
 
 qint64 CoverImageProvider::cacheBytes() const {
     return m_cachedBytes.load(std::memory_order_acquire);
+}
+
+int CoverImageProvider::cacheFileCount() const {
+    return m_cachedFileCount.load(std::memory_order_acquire);
+}
+
+qint64 CoverImageProvider::memoryCacheBytes() const {
+    QMutexLocker locker(&m_mutex);
+    return static_cast<qint64>(m_memoryCache.totalCost());
 }
 
 void CoverImageProvider::deliverToSubscribers(
@@ -1071,22 +1110,44 @@ CoverCacheController::CoverCacheController(CoverImageProvider* provider, QObject
 
 QString CoverCacheController::cacheSizeText() const {
     if (!m_provider) {
-        return QStringLiteral("0 MB");
+        return QStringLiteral("0 B");
     }
-    const qint64 bytes = m_provider->cacheBytes();
-    if (bytes < 1024) {
-        return QStringLiteral("%1 B").arg(bytes);
+    return formatByteSize(m_provider->cacheBytes());
+}
+
+int CoverCacheController::cachedFileCount() const {
+    return m_provider ? m_provider->cacheFileCount() : 0;
+}
+
+QString CoverCacheController::memoryCacheSizeText() const {
+    if (!m_provider) {
+        return QStringLiteral("0 B");
     }
-    if (bytes < 1024 * 1024) {
-        return QStringLiteral("%1 KB").arg(bytes / 1024);
-    }
-    return QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
+    return formatByteSize(m_provider->memoryCacheBytes());
+}
+
+QString CoverCacheController::cacheSummaryText() const {
+    const int files = cachedFileCount();
+    const QString diskPart = files > 0
+        ? QStringLiteral("磁盘 %1（%2 张）").arg(cacheSizeText()).arg(files)
+        : QStringLiteral("磁盘 %1").arg(cacheSizeText());
+    return QStringLiteral("%1 · 内存 %2").arg(diskPart, memoryCacheSizeText());
+}
+
+QString CoverCacheController::cacheDirPath() const {
+    return m_provider ? m_provider->cacheDir() : QString();
 }
 
 void CoverCacheController::clearCache() {
     if (m_provider) {
         m_provider->clearCache();
     }
+    ++m_cacheGeneration;
+    emit cacheGenerationChanged();
+}
+
+void CoverCacheController::clearMemoryCache() {
+    trimMemory();
 }
 
 void CoverCacheController::trimMemory() {

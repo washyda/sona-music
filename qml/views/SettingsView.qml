@@ -5,6 +5,62 @@ import YesPlayMusic
 Flickable {
     id: root
 
+    property string cacheFeedback: ""
+
+    function notifyCacheAction(message) {
+        cacheFeedback = message
+        cacheFeedbackTimer.restart()
+    }
+
+    Component.onCompleted: coverCache.refresh()
+
+    Timer {
+        id: cacheFeedbackTimer
+        interval: 3200
+        onTriggered: root.cacheFeedback = ""
+    }
+
+    component CacheActionButton: Rectangle {
+        id: btn
+        property string label: ""
+        property bool accentStyle: false
+        property bool enabledAction: true
+        signal triggered()
+
+        height: 32
+        width: Math.max(82, btnLabel.implicitWidth + 24)
+        radius: 16
+        opacity: enabledAction ? 1.0 : 0.45
+        color: {
+            if (accentStyle) {
+                return (btnMouse.containsMouse && enabledAction)
+                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.isDark ? 0.28 : 0.20)
+                    : Theme.accentBg
+            }
+            return (btnMouse.containsMouse && enabledAction) ? Theme.bgCardHover : Theme.bgElevated
+        }
+        border.width: 1
+        border.color: accentStyle ? Theme.accentBorder : Theme.borderSubtle
+
+        Text {
+            id: btnLabel
+            anchors.centerIn: parent
+            text: btn.label
+            color: btn.accentStyle ? Theme.accent : Theme.textPrimary
+            font.pixelSize: 12
+            font.weight: btn.accentStyle ? Font.DemiBold : Font.Medium
+        }
+
+        MouseArea {
+            id: btnMouse
+            anchors.fill: parent
+            enabled: btn.enabledAction
+            hoverEnabled: true
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: btn.triggered()
+        }
+    }
+
     contentWidth: width
     contentHeight: settingsCol.implicitHeight + 52
     clip: true
@@ -35,7 +91,7 @@ Flickable {
             }
 
             Text {
-                text: "外观主题、Navidrome 服务器与流媒体音质偏好"
+                text: "外观主题、Navidrome 服务器、音质与本地缓存管理"
                 color: Theme.textSecondary
                 font.pixelSize: 13
             }
@@ -377,7 +433,7 @@ Flickable {
             }
         }
 
-        // Card 4: Cover Cache
+        // Card 4: Storage & Cache Management
         Rectangle {
             width: Math.min(780, parent.width)
             height: cacheCol.implicitHeight + 36
@@ -386,43 +442,231 @@ Flickable {
             border.width: 1
             border.color: Theme.borderSubtle
 
-            Row {
+            Column {
                 id: cacheCol
                 anchors.fill: parent
                 anchors.margins: 18
+                spacing: 16
 
-                Column {
-                    width: parent.width - clearCacheBtn.width
-                    spacing: 2
+                // Header + Clear All
+                Row {
+                    width: parent.width
+                    spacing: 12
 
-                    Text { text: "封面磁盘缓存"; color: Theme.textPrimary; font.pixelSize: 15; font.weight: Font.Bold }
-                    Text { text: "当前占用: " + coverCache.cacheSizeText; color: Theme.textSecondary; font.pixelSize: 13 }
-                }
-
-                Rectangle {
-                    id: clearCacheBtn
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: 34
-                    width: 108
-                    radius: 17
-                    color: clearHover.containsMouse ? Theme.bgCardHover : Theme.bgElevated
-                    border.width: 1
-                    border.color: Theme.borderSubtle
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "清理缓存"
-                        color: Theme.textPrimary
-                        font.pixelSize: 13
-                        font.weight: Font.Medium
+                    Column {
+                        width: parent.width - clearAllBtn.width - 12
+                        spacing: 2
+                        Text { text: "存储与缓存"; color: Theme.textPrimary; font.pixelSize: 16; font.weight: Font.Bold }
+                        Text {
+                            width: parent.width
+                            text: "按项清理歌词、封面与曲库缓存，不影响登录凭据与播放设置"
+                            color: Theme.textMuted
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
                     }
 
-                    MouseArea {
-                        id: clearHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: coverCache.clearCache()
+                    CacheActionButton {
+                        id: clearAllBtn
+                        anchors.verticalCenter: parent.verticalCenter
+                        label: "一键清理全部"
+                        accentStyle: true
+                        onTriggered: {
+                            lyricsController.clearCacheAndReload()
+                            coverCache.clearCache()
+                            coverCache.trimMemory()
+                            libraryController.clearCatalogCache()
+                            root.notifyCacheAction("已清理全部歌词、封面与曲库缓存，并开始重新加载")
+                        }
+                    }
+                }
+
+                // Action feedback strip
+                Rectangle {
+                    visible: root.cacheFeedback.length > 0
+                    width: parent.width
+                    height: visible ? (feedbackRow.implicitHeight + 14) : 0
+                    radius: Theme.radiusSm
+                    color: Qt.rgba(Theme.successColor.r, Theme.successColor.g, Theme.successColor.b, Theme.isDark ? 0.16 : 0.12)
+                    border.width: 1
+                    border.color: Qt.rgba(Theme.successColor.r, Theme.successColor.g, Theme.successColor.b, 0.30)
+
+                    Row {
+                        id: feedbackRow
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 8
+
+                        Icon {
+                            name: "check"
+                            size: 13
+                            color: Theme.successColor
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+
+                        Text {
+                            width: parent.width - 21
+                            text: root.cacheFeedback
+                            textFormat: Text.PlainText
+                            color: Theme.successColor
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Rectangle { width: parent.width; height: 1; color: Theme.borderSubtle }
+
+                // Row 1: Lyrics Cache
+                Row {
+                    width: parent.width
+                    spacing: 12
+
+                    Column {
+                        width: parent.width - lyricsActionRow.width - 12
+                        spacing: 3
+                        Text { text: "歌词缓存"; color: Theme.textPrimary; font.pixelSize: 14; font.weight: Font.Medium }
+                        Text {
+                            width: parent.width
+                            text: lyricsController.cacheSummaryText
+                            textFormat: Text.PlainText
+                            color: Theme.textSecondary
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            width: parent.width
+                            text: "歌词仅缓存于内存（无本地磁盘文件），服务端修改歌词后可清理并重新拉取"
+                            color: Theme.textMuted
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Row {
+                        id: lyricsActionRow
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+
+                        CacheActionButton {
+                            label: lyricsController.loading ? "加载中…" : "重载当前"
+                            enabledAction: playerController.hasTrack && !lyricsController.loading
+                            onTriggered: {
+                                lyricsController.reloadCurrentLyrics()
+                                root.notifyCacheAction("正在重新加载当前歌曲歌词")
+                            }
+                        }
+
+                        CacheActionButton {
+                            label: "清理歌词"
+                            onTriggered: {
+                                lyricsController.clearCacheAndReload()
+                                root.notifyCacheAction(playerController.hasTrack
+                                    ? "已清理歌词缓存并重新加载当前歌词"
+                                    : "已清理歌词内存缓存")
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { width: parent.width; height: 1; color: Theme.borderSubtle }
+
+                // Row 2: Cover Cache
+                Row {
+                    width: parent.width
+                    spacing: 12
+
+                    Column {
+                        width: parent.width - coverActionRow.width - 12
+                        spacing: 3
+                        Text { text: "封面缓存"; color: Theme.textPrimary; font.pixelSize: 14; font.weight: Font.Medium }
+                        Text {
+                            width: parent.width
+                            text: coverCache.cacheSummaryText
+                            textFormat: Text.PlainText
+                            color: Theme.textSecondary
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            width: parent.width
+                            visible: coverCache.cacheDirPath.length > 0
+                            text: "缓存目录: " + coverCache.cacheDirPath
+                            textFormat: Text.PlainText
+                            color: Theme.textMuted
+                            font.pixelSize: 11
+                            elide: Text.ElideMiddle
+                        }
+                    }
+
+                    Row {
+                        id: coverActionRow
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+
+                        CacheActionButton {
+                            label: "释放内存"
+                            onTriggered: {
+                                coverCache.clearMemoryCache()
+                                root.notifyCacheAction("已释放封面内存缓存（保留磁盘文件）")
+                            }
+                        }
+
+                        CacheActionButton {
+                            label: "清理封面"
+                            onTriggered: {
+                                coverCache.clearCache()
+                                root.notifyCacheAction("已清理封面磁盘与内存缓存")
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { width: parent.width; height: 1; color: Theme.borderSubtle }
+
+                // Row 3: Library Catalog Cache
+                Row {
+                    width: parent.width
+                    spacing: 12
+
+                    Column {
+                        width: parent.width - libraryActionRow.width - 12
+                        spacing: 3
+                        Text { text: "曲库列表缓存"; color: Theme.textPrimary; font.pixelSize: 14; font.weight: Font.Medium }
+                        Text {
+                            width: parent.width
+                            text: libraryController.cacheSummaryText
+                            textFormat: Text.PlainText
+                            color: Theme.textSecondary
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            width: parent.width
+                            text: "服务端新增专辑、歌单或修改标签后，可清空列表缓存重新同步"
+                            color: Theme.textMuted
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Row {
+                        id: libraryActionRow
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+
+                        CacheActionButton {
+                            label: "刷新曲库"
+                            enabledAction: libraryController.connected
+                            onTriggered: {
+                                libraryController.clearCatalogCache()
+                                root.notifyCacheAction("已清空曲库列表缓存并重新同步")
+                            }
+                        }
                     }
                 }
             }

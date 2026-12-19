@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import YesPlayMusic
 
 Rectangle {
@@ -8,6 +9,9 @@ Rectangle {
     signal openQueue()
     signal openAlbumRequested(string albumId)
     signal openArtistRequested(string artistId)
+
+    readonly property bool displayingPlayback: visible && !!Window.window
+        && Window.window.visible && Window.window.visibility !== Window.Minimized
 
     height: Theme.dockHeight
     color: Theme.bgDock
@@ -41,7 +45,7 @@ Rectangle {
             && seekDrag.dragTrackId === playerController.currentTrackId
         readonly property real displayFraction: draggingSameTrack
             ? Math.max(0, Math.min(1, seekDrag.mouseX / Math.max(1, width)))
-            : playerController.progress
+            : (root.displayingPlayback ? playerController.progress : 0)
 
         Rectangle {
             anchors.left: parent.left
@@ -340,7 +344,7 @@ Rectangle {
         Text {
             anchors.verticalCenter: parent.verticalCenter
             visible: playerController.hasTrack
-            text: (seekStrip.draggingSameTrack
+            text: !root.displayingPlayback ? "" : (seekStrip.draggingSameTrack
                 ? Theme.formatDurationMs(seekDrag.dragFraction * playerController.durationMs)
                 : playerController.positionText) + " / " + playerController.durationText
             color: Theme.textMuted

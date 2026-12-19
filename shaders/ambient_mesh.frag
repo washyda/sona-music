@@ -10,47 +10,38 @@ layout(std140, binding = 0) uniform buf {
     vec4 color2;
     vec4 color3;
     vec4 baseColor;
-    float time;
+    float phase;
     float isDark;
 };
 
-float orbField(vec2 uv, vec2 center, vec2 radii) {
-    vec2 d = (uv - center) / radii;
-    float r2 = dot(d, d);
-    return exp(-r2 * 1.45);
-}
-
 void main() {
     vec2 uv = qt_TexCoord0;
-    float t = time * 0.28;
 
-    vec2 c1 = vec2(0.24 + 0.14 * sin(t * 0.91 + 0.4), 0.28 + 0.13 * cos(t * 0.73));
-    vec2 c2 = vec2(0.76 + 0.14 * cos(t * 0.83 + 1.2), 0.36 + 0.16 * sin(t * 0.67 + 0.9));
-    vec2 c3 = vec2(0.48 + 0.18 * sin(t * 0.59 + 2.4), 0.78 + 0.13 * cos(t * 0.79 + 1.7));
-    vec2 c4 = vec2(0.18 + 0.12 * cos(t * 0.47 + 3.1), 0.74 + 0.12 * sin(t * 0.53 + 2.1));
+    // Cross two slow waves, then bend the color boundaries with the same flow.
+    // Integer phase multipliers make the loop seamless, even after a long pause.
+    vec2 p = uv + 0.17 * sin(uv.yx * vec2(5.6, 4.3) + vec2(2.0, -3.0) * phase);
+    p += 0.08 * sin(p.yx * vec2(7.0, 6.0) + vec2(-3.0, 2.0) * phase + 1.4);
+    float sweep = sin(4.6 * p.x + 2.5 * p.y - 2.0 * phase);
+    float ripple = sin(5.2 * p.y - 2.1 * p.x + 3.0 * phase + 0.8);
+    float blend = smoothstep(-0.8, 0.8, sweep + 0.35 * ripple);
+    float glow = smoothstep(-0.45, 1.1, ripple - 0.25 * sweep);
 
-    float w1 = orbField(uv, c1, vec2(0.56, 0.52));
-    float w2 = orbField(uv, c2, vec2(0.58, 0.56));
-    float w3 = orbField(uv, c3, vec2(0.62, 0.50));
-    float w4 = orbField(uv, c4, vec2(0.48, 0.46));
-
-    vec3 mesh = baseColor.rgb;
+    // The cover extractor provides muted primary/secondary tones and a brighter accent.
+    vec3 pigment = mix(color2.rgb * 1.65, color1.rgb, blend);
+    pigment = mix(pigment, color3.rgb, glow * (0.38 + 0.5 * blend));
+    float light = 0.68 + 0.18 * sweep + 0.14 * ripple;
+    vec3 mesh;
     if (isDark > 0.5) {
-        mesh = mix(mesh, color1.rgb, clamp(w1 * 0.52, 0.0, 0.58));
-        mesh = mix(mesh, color2.rgb, clamp(w2 * 0.46, 0.0, 0.52));
-        mesh = mix(mesh, color3.rgb, clamp(w3 * 0.36, 0.0, 0.42));
-        mesh += color1.rgb * (w4 * 0.14);
-
-        // Preserve lyric readability with subtle edge vignette & brightness ceiling
-        float distCenter = length(uv - vec2(0.52, 0.48));
-        float vignette = 1.0 - smoothstep(0.18, 0.95, distCenter);
-        mesh *= (0.72 + 0.28 * vignette);
-        mesh = min(mesh, vec3(0.56));
+        // Limit luminance rather than clipping individual channels on bright covers.
+        float luma = dot(pigment, vec3(0.213, 0.715, 0.072));
+        pigment *= min(1.0, 0.36 / max(luma, 0.01));
+        mesh = mix(baseColor.rgb, pigment, light);
     } else {
-        mesh = mix(mesh, color1.rgb, clamp(w1 * 0.24, 0.0, 0.26));
-        mesh = mix(mesh, color2.rgb, clamp(w2 * 0.20, 0.0, 0.22));
-        mesh = mix(mesh, color3.rgb, clamp(w3 * 0.16, 0.0, 0.18));
+        mesh = mix(baseColor.rgb, pigment, 0.22 + 0.15 * ripple + 0.06 * sweep);
     }
 
+    // Leave more contrast for the small time labels and playback controls.
+    float controls = smoothstep(0.55, 0.85, uv.y) * (1.0 - smoothstep(0.32, 0.56, uv.x));
+    mesh = mix(mesh, baseColor.rgb, 0.32 * controls);
     fragColor = vec4(mesh, 1.0) * qt_Opacity;
 }

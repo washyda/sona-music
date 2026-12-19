@@ -46,6 +46,9 @@ public:
     void clearCache();
     void refreshCacheStatsAsync();
     qint64 cacheBytes() const;
+    int cacheFileCount() const;
+    qint64 memoryCacheBytes() const;
+    QString cacheDir() const { return m_cacheDir; }
 
     static QString buildCacheKeyForNamespace(const QString& serverNs, const QString& coverId, int bucket);
 
@@ -113,6 +116,7 @@ private:
     std::atomic<RequestId> m_nextRequestId{1};
     std::atomic<quint64> m_cacheEpoch{1};
     std::atomic<qint64> m_cachedBytes{0};
+    std::atomic<int> m_cachedFileCount{0};
     std::atomic<qint64> m_bytesWrittenSincePrune{0};
     std::atomic_bool m_pruneScheduled{false};
     std::atomic_bool m_statsScanScheduled{false};
@@ -130,19 +134,32 @@ private:
 class CoverCacheController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString cacheSizeText READ cacheSizeText NOTIFY cacheSizeChanged)
+    Q_PROPERTY(int cachedFileCount READ cachedFileCount NOTIFY cacheSizeChanged)
+    Q_PROPERTY(QString memoryCacheSizeText READ memoryCacheSizeText NOTIFY cacheSizeChanged)
+    Q_PROPERTY(QString cacheSummaryText READ cacheSummaryText NOTIFY cacheSizeChanged)
+    Q_PROPERTY(QString cacheDirPath READ cacheDirPath CONSTANT)
+    Q_PROPERTY(int cacheGeneration READ cacheGeneration NOTIFY cacheGenerationChanged)
 
 public:
     explicit CoverCacheController(CoverImageProvider* provider, QObject* parent = nullptr);
 
     QString cacheSizeText() const;
+    int cachedFileCount() const;
+    QString memoryCacheSizeText() const;
+    QString cacheSummaryText() const;
+    QString cacheDirPath() const;
+    int cacheGeneration() const { return m_cacheGeneration; }
     Q_INVOKABLE void clearCache();
+    Q_INVOKABLE void clearMemoryCache();
     Q_INVOKABLE void trimMemory();
     Q_INVOKABLE void refresh();
 
 signals:
     void cacheSizeChanged();
+    void cacheGenerationChanged();
     void trimMemoryRequested();
 
 private:
     QPointer<CoverImageProvider> m_provider;
+    int m_cacheGeneration = 0;
 };

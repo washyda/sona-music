@@ -71,7 +71,9 @@ QtObject {
     function coverUrl(coverId, size) {
         if (!coverId || coverId.length === 0)
             return ""
-        return "image://cover/" + encodeURIComponent(coverId) + "?size=" + (size || 320)
+        const gen = (typeof coverCache !== "undefined" && coverCache) ? coverCache.cacheGeneration : 0
+        const suffix = gen > 0 ? ("&v=" + gen) : ""
+        return "image://cover/" + encodeURIComponent(coverId) + "?size=" + (size || 320) + suffix
     }
 
     function formatDurationMs(ms) {

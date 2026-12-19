@@ -2,14 +2,19 @@ import QtQuick
 import QtQuick.Controls
 import YesPlayMusic
 
-Flickable {
+ListView {
     id: root
 
     signal openAlbumRequested(string albumId)
     signal openArtistRequested(string artistId)
 
-    contentWidth: width
-    contentHeight: searchCol.implicitHeight + 48
+    leftMargin: 28
+    rightMargin: 28
+    topMargin: 28
+    bottomMargin: 20
+    spacing: 4
+    cacheBuffer: 180
+    model: libraryController.searchSongs
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     maximumFlickVelocity: 6500
@@ -19,12 +24,8 @@ Flickable {
 
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
-    Column {
-        id: searchCol
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: 28
+    header: Column {
+        width: root.width - 56
         spacing: 28
 
         // Header
@@ -233,33 +234,23 @@ Flickable {
             }
         }
 
-        // Songs Section
-        Column {
-            width: parent.width
-            spacing: 4
-            visible: libraryController.searchSongs.count > 0
-
-            Text {
-                text: "单曲"
-                color: Theme.textPrimary
-                font.pixelSize: 19
-                font.weight: Font.Bold
-                bottomPadding: 8
-            }
-
-            Repeater {
-                model: libraryController.searchSongs
-
-                delegate: TrackRow {
-                    id: searchRow
-                    width: parent.width
-
-                    onPlayRequested: playerController.playFromModel(libraryController.searchSongs, searchRow.index)
-                    onStarRequested: libraryController.toggleStarSong(searchRow.trackId)
-                    onAlbumClicked: root.openAlbumRequested(searchRow.albumId)
-                    onArtistClicked: root.openArtistRequested(searchRow.artistId)
-                }
-            }
+        Text {
+            visible: root.count > 0
+            text: "单曲"
+            color: Theme.textPrimary
+            font.pixelSize: 19
+            font.weight: Font.Bold
+            bottomPadding: 12
         }
+    }
+
+    delegate: TrackRow {
+        id: searchRow
+        width: root.width - 56
+
+        onPlayRequested: playerController.playFromModel(libraryController.searchSongs, searchRow.index)
+        onStarRequested: libraryController.toggleStarSong(searchRow.trackId)
+        onAlbumClicked: root.openAlbumRequested(searchRow.albumId)
+        onArtistClicked: root.openArtistRequested(searchRow.artistId)
     }
 }
